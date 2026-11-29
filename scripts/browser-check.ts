@@ -1547,6 +1547,11 @@ try {
   const savedMessage = saveFeedback.getByText("Preferences saved.", { exact: true });
   await savedMessage.waitFor();
   await saveFeedback.locator('svg[data-icon="check"]').waitFor();
+  const confirmationMotion = await saveFeedback.locator('[data-state="saved"]').evaluate((element) => {
+    const { animationName, transitionProperty } = getComputedStyle(element);
+    return { animationName, transitionProperty };
+  });
+  deepEqual(confirmationMotion, { animationName: "settings-save-confirmation-in", transitionProperty: "opacity" });
   await ready(page);
   const afterRestore = await snapshot();
   deepEqual(afterRestore.sessionMonths, DEFAULT_SESSION_MONTHS);
@@ -1554,8 +1559,7 @@ try {
   equal(afterRestore.preferences.activityYear, null);
   equal(afterRestore.preferences.planningYear, null);
   deepEqual(afterRestore.timer, beforeRestore.timer, "Saving defaults preserves the paused timer");
-  await saveFeedback.locator('[data-state="saved"][data-fading="true"]').waitFor({ timeout: 6500 });
-  await savedMessage.waitFor({ state: "detached" });
+  await savedMessage.waitFor({ state: "detached", timeout: 6500 });
   await savePreferencesButton.click();
   await savedMessage.waitFor();
   await page.locator('input[name="focusMinutes"]').fill(String(DEFAULT_PREFERENCES.focusMinutes + 1));
