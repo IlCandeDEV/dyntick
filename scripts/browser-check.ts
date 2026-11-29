@@ -92,13 +92,15 @@ function countdownSeconds(text: string | null) {
   return minutes * 60 + seconds;
 }
 
-async function holdButtonStyle(button: Locator) {
-  return button.evaluate(async (element) => {
-    const style = getComputedStyle(element);
-    const animation = style.animationName;
-    await Promise.all(element.getAnimations().map((effect) => effect.finished.catch(() => {})));
-    return { animation, background: style.backgroundColor, shadow: style.boxShadow, transform: style.transform };
-  });
+async function verifyHoldFeedbackCleared(button: Locator) {
+  ok(await button.evaluate(async (element) => {
+    await Promise.all(element.getAnimations().filter((animation) => animation instanceof CSSTransition)
+      .map((animation) => animation.finished.catch(() => {})));
+    const { animationName, backgroundImage, transform } = getComputedStyle(element);
+    return element.closest(".hold-action")?.getAttribute("data-holding") === "false" &&
+      animationName !== "hold-action-fill" && backgroundImage === "none" &&
+      (transform === "none" || new DOMMatrixReadOnly(transform).isIdentity);
+  }), "The hold fill and pressed styling clear before pointer release");
 }
 
 async function verifyButtonIconHover(control: Locator, icon?: string) {
@@ -541,17 +543,13 @@ try {
   equal(await page.locator(".dial-marker").getAttribute("transform"), pausedMarker, "Pausing freezes the running marker");
   const resetTimer = page.getByRole("button", { name: "Hold to reset timer", exact: true });
   await page.mouse.move(0, 0);
-  const resetResting = await holdButtonStyle(resetTimer);
   await resetTimer.click();
   equal((await snapshot()).timer.status, "paused", "A short click does not reset a paused timer");
   await resetTimer.hover();
-  const resetHovered = await holdButtonStyle(resetTimer);
   await page.mouse.down();
   await startClock.waitFor();
   await ready(page);
-  const hoveringReset = await resetTimer.evaluate((button) => button.matches(":hover:not(:active)"));
-  deepEqual(await holdButtonStyle(resetTimer), hoveringReset ? resetHovered : resetResting,
-    "The reset button loses its pressed styling before pointer release");
+  await verifyHoldFeedbackCleared(resetTimer);
   await page.mouse.up();
   equal((await snapshot()).timer.status, "idle");
   await action({ type: "preferences", patch: { focusMinutes: 25 } });
@@ -1518,13 +1516,12 @@ try {
   await examPeriods.getByText("Dec–Feb", { exact: true }).waitFor();
   const restoreDefaults = page.getByRole("button", { name: "Hold to restore defaults", exact: true });
   await page.mouse.move(0, 0);
-  const restoreResting = await holdButtonStyle(restoreDefaults);
   await restoreDefaults.click();
   await examPeriods.getByText("Dec–Feb", { exact: true }).waitFor();
   await restoreDefaults.hover();
   await page.mouse.down();
   await examPeriods.getByText("Jan–Feb", { exact: true }).waitFor();
-  deepEqual(await holdButtonStyle(restoreDefaults), restoreResting, "Restore defaults returns to its resting style before pointer release");
+  await verifyHoldFeedbackCleared(restoreDefaults);
   await page.mouse.up();
   await page.getByRole("combobox", { name: "Date format", exact: true }).filter({ hasText: "European (dd/mm/yyyy)" }).waitFor();
   await page.getByRole("combobox", { name: "Default activity year", exact: true }).filter({ hasText: "Current year" }).waitFor();
