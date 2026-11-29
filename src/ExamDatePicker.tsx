@@ -91,7 +91,9 @@ export function ExamDatePicker({ selected, today, copy, onSelect, onDismiss }: {
             aria-label={dateFormat.format(date)} aria-current={value === today ? "date" : undefined}
             aria-pressed={value === selected} tabIndex={focused ? 0 : -1}
             style={index === 0 ? { gridColumnStart: startColumn } : undefined}
-            onKeyDown={(event) => navigate(event, date)} onClick={() => onSelect(value)}>{index + 1}</button>;
+            onKeyDown={(event) => navigate(event, date)} onClick={() => onSelect(value)}>
+            <span className="button-label">{index + 1}</span>
+          </button>;
         })}
       </div>
       <footer className="exam-editor-actions">

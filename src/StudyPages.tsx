@@ -1,13 +1,14 @@
 import type { ReactNode } from "react";
 
 export const STUDY_PAGES = ["pomodoro", "activity", "planning", "settings"] as const;
+export const STREAK_CARD_ID = "streak";
 export type StudyPage = typeof STUDY_PAGES[number];
 export type PageDirection = "forward" | "backward";
 
 export function pageFromHash(): StudyPage {
   const value = location.hash.slice(1);
   if (value === "settings" || value === "planning") return value;
-  if (value === "activity" || value === "study-activity") return "activity";
+  if (value === "activity" || value === "study-activity" || value === STREAK_CARD_ID) return "activity";
   return "pomodoro";
 }
 

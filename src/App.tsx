@@ -3,17 +3,18 @@ import { Button } from "@astryxdesign/core/Button";
 import { Theme } from "@astryxdesign/core/theme";
 import { neutralTheme } from "@astryxdesign/theme-neutral/built";
 import { BrandMark, Icon } from "./Icons.tsx";
+import { HoldActionButton } from "./HoldActionButton.tsx";
 import { SettingsPage } from "./SettingsPage.tsx";
 import { PlanningPage } from "./PlanningPage.tsx";
 import { LanguagePicker } from "./LanguagePicker.tsx";
 import { CycleMap } from "./CycleMap.tsx";
 import { SiteFooter } from "./SiteFooter.tsx";
-import { pageFromHash, STUDY_PAGES, StudyPages, type PageDirection, type StudyPage } from "./StudyPages.tsx";
+import { pageFromHash, STREAK_CARD_ID, STUDY_PAGES, StudyPages, type PageDirection, type StudyPage } from "./StudyPages.tsx";
 import { usePomodoro } from "./usePomodoro.ts";
 import { messagesFor } from "./i18n.ts";
 import { ActivityHistory, weekFocusMinutes } from "./ActivityHistory.tsx";
-import { activityDays, localDayKey } from "./activity.ts";
-import { examMonthLabels } from "./planning.ts";
+import { activityCalendarYears, activityDays, localDayKey } from "./activity.ts";
+import { academicYearAt, examMonthLabels, FIRST_ACADEMIC_YEAR, planningAcademicYears } from "./planning.ts";
 import { formatTime, MODES, nextMode, remainingAt, type TimerState } from "./timer.ts";
 
 function useSystemDark() {
@@ -29,13 +30,17 @@ function useSystemDark() {
 
 const DIAL_RADIUS = 150;
 const DIAL_CIRCUMFERENCE = 2 * Math.PI * DIAL_RADIUS;
+const DIAL_TICK_START = 180 - DIAL_RADIUS - 13;
+const DIAL_TICKS = Array.from({ length: 12 }, (_, index) => ({
+  angle: index * 30,
+  quarter: index % 3 === 0,
+}));
 
-function TimerFace({ timer, getNow, active, time, label }: {
+function TimerFace({ timer, getNow, active, time }: {
   timer: TimerState;
   getNow: () => number;
   active: boolean;
   time: string;
-  label: string;
 }) {
   const ringRef = useRef<SVGCircleElement>(null);
   const markerRef = useRef<SVGGElement>(null);
@@ -92,6 +97,19 @@ function TimerFace({ timer, getNow, active, time, label }: {
     <div className="timer-face" data-running={status === "running"} data-completed={status === "completed"}>
       <svg className="timer-dial" viewBox="0 0 360 360" aria-hidden="true">
         <circle className="dial-track" cx="180" cy="180" r={DIAL_RADIUS} />
+        <g className="dial-ticks">
+          {DIAL_TICKS.map(({ angle, quarter }) => (
+            <line
+              key={angle}
+              data-quarter={quarter}
+              x1="180"
+              x2="180"
+              y1={DIAL_TICK_START}
+              y2={DIAL_TICK_START - (quarter ? 7 : 4)}
+              transform={`rotate(${angle} 180 180)`}
+            />
+          ))}
+        </g>
         <circle ref={ringRef} className="dial-progress" cx="180" cy="180" r={DIAL_RADIUS}
           strokeDasharray={DIAL_CIRCUMFERENCE}
           transform="rotate(-90 180 180)" />
@@ -100,7 +118,6 @@ function TimerFace({ timer, getNow, active, time, label }: {
         </g>
       </svg>
       <div className="timer-content">
-        <p className="timer-caption">{label}</p>
         <div className="timer-value" role="timer" aria-live="off" aria-label={time} data-testid="countdown" data-wide={time.length > 5}>
           <span className="timer-digits" aria-hidden="true">
             {Array.from(time).map((character, index) => character === ":"
@@ -119,9 +136,11 @@ export function App() {
   const [{ page: activePage, direction }, setNavigation] = useState<{ page: StudyPage; direction: PageDirection | null }>(
     () => ({ page: pageFromHash(), direction: null }),
   );
-  const [notice, setNotice] = useState<"preferencesSaved" | null>(null);
   const copy = messagesFor(preferences.language);
   const monthLabels = useMemo(() => examMonthLabels(copy.locale), [copy.locale]);
+  const headingDateFormat = useMemo(() => new Intl.DateTimeFormat(copy.locale, {
+    weekday: "long", day: "numeric", month: "long",
+  }), [copy.locale]);
   const systemDark = useSystemDark();
   const isDark = preferences.theme === "dark" || (preferences.theme === "system" && systemDark);
   const isRunning = timer.status === "running";
@@ -132,13 +151,22 @@ export function App() {
   const next = nextMode(timer, preferences);
   const days = useMemo(() => activityDays(pomodoro.activity), [pomodoro.activity]);
   const todayKey = localDayKey(new Date(now));
+  const currentYear = Number(todayKey.split("-")[0]);
+  const activityYears = useMemo(() => activityCalendarYears(days, currentYear, preferences.activityYear),
+    [days, currentYear, preferences.activityYear]);
+  const currentPlanningYear = Math.max(FIRST_ACADEMIC_YEAR, academicYearAt(new Date(now)));
+  const planningYears = useMemo(() => planningAcademicYears(currentPlanningYear, pomodoro.exams, preferences.planningYear),
+    [currentPlanningYear, pomodoro.exams, preferences.planningYear]);
   const todayActivity = days[todayKey] ?? { sessions: 0, minutes: 0 };
+  const streakEarnedToday = todayActivity.sessions > 0;
   const cycleCount = Math.floor(todayActivity.sessions / preferences.longBreakInterval);
   const weekMinutes = weekFocusMinutes(days, new Date(now));
+  const activityActive = activePage === "activity";
   const activityPage = useMemo(() => (
-    <ActivityHistory activity={pomodoro.activity} days={days} today={todayKey} copy={copy} />
-  ), [pomodoro.activity, days, todayKey, copy]);
-  const date = new Intl.DateTimeFormat(copy.locale, { weekday: "long", day: "numeric", month: "long" }).format(now);
+    <ActivityHistory active={activityActive} activity={pomodoro.activity} days={days} today={todayKey} yearChoices={activityYears}
+      preferredYear={preferences.activityYear} dateFormat={preferences.dateFormat} copy={copy} />
+  ), [activityActive, pomodoro.activity, days, todayKey, activityYears, preferences.activityYear, preferences.dateFormat, copy]);
+  const date = headingDateFormat.format(now);
 
   const primaryLabel = isRunning ? copy.pause : timer.status === "paused" ? copy.resume
     : completed ? copy.nextActions[next] : isBreak ? copy.startBreak : copy.startFocus;
@@ -199,7 +227,9 @@ export function App() {
   useEffect(() => {
     // Keep legacy activity links usable without scrolling to a hidden panel.
     const canonicalHash = `#${pageFromHash()}`;
-    if (location.hash !== canonicalHash) history.replaceState(null, "", canonicalHash);
+    if (location.hash !== canonicalHash && location.hash !== `#${STREAK_CARD_ID}`) {
+      history.replaceState(null, "", canonicalHash);
+    }
     const syncPage = () => navigateTo(pageFromHash());
     window.addEventListener("hashchange", syncPage);
     window.addEventListener("popstate", syncPage);
@@ -208,6 +238,13 @@ export function App() {
       window.removeEventListener("popstate", syncPage);
     };
   }, [navigateTo]);
+
+  useLayoutEffect(() => {
+    if (activePage !== "activity" || location.hash !== `#${STREAK_CARD_ID}`) return;
+    const card = document.getElementById(STREAK_CARD_ID);
+    card?.focus({ preventScroll: true });
+    card?.scrollIntoView({ block: "start" });
+  }, [activePage]);
 
   useEffect(() => {
     document.documentElement.lang = preferences.language;
@@ -243,12 +280,6 @@ export function App() {
     return () => globalThis.removeEventListener("keydown", keydown);
   }, [activePage, primaryAction, reset]);
 
-  useEffect(() => {
-    if (!notice) return;
-    const timeout = setTimeout(() => setNotice(null), 3500);
-    return () => clearTimeout(timeout);
-  }, [notice]);
-
   return (
     <Theme theme={neutralTheme} mode={preferences.theme}>
       <div className="app-shell" data-mode={timer.mode} data-page={activePage} data-state-ready={pomodoro.ready}
@@ -261,7 +292,7 @@ export function App() {
           <header className="topbar">
             <a className="brand" href="#pomodoro" aria-label={copy.brandLabel}
               onClick={(event) => { event.preventDefault(); selectPage("pomodoro"); }}>
-              <span className="brand-mark"><BrandMark /></span><span>Dyntick<span className="brand-dot">.</span></span>
+              <span className="brand-mark"><BrandMark /></span><span className="button-label">Dyntick<span className="brand-dot">.</span></span>
             </a>
             <nav className="main-nav" role="tablist" aria-label={copy.mainNavigation}
               style={{ "--page-count": STUDY_PAGES.length, "--active-page": STUDY_PAGES.indexOf(activePage) } as CSSProperties}
@@ -282,7 +313,7 @@ export function App() {
                 <button type="button" key={page} id={`tab-${page}`} role="tab"
                   aria-controls={`panel-${page}`} aria-selected={activePage === page}
                   tabIndex={activePage === page ? 0 : -1} onClick={() => selectPage(page)}>
-                  <Icon name={tabs[page].icon} width="18" height="18" /><span>{tabs[page].label}</span>
+                  <Icon name={tabs[page].icon} width="18" height="18" /><span className="button-label">{tabs[page].label}</span>
                 </button>
               ))}
             </nav>
@@ -309,44 +340,53 @@ export function App() {
               </div>
               {syncFailed && <div className="sync-alert">
                 <p aria-hidden="true">{syncMessage}</p>
-                {syncState === "offline" && <button type="button" onClick={() => { void pomodoro.retry(); }} disabled={pomodoro.busy}>{copy.syncRetry}</button>}
+                {syncState === "offline" && <button type="button" onClick={() => { void pomodoro.retry(); }} disabled={pomodoro.busy}>
+                  <span className="button-label">{copy.syncRetry}</span>
+                </button>}
               </div>}
             </header>
 
             <StudyPages active={activePage} direction={direction} pages={{
               pomodoro: <div className="focus-layout">
               <section className="timer-panel" aria-label={copy.pomodoroTimer}>
-                <div className="timer-status-row">
-                  <div className={`status-pill ${isRunning ? "is-running" : ""}`} role="status"><span />{status}</div>
-                  <Button label={preferences.soundEnabled ? copy.muteSound : copy.enableSound}
-                    variant="ghost" isIconOnly icon={<Icon name={preferences.soundEnabled ? "sound" : "muted"} />}
-                    className="icon-button sound-button" aria-pressed={preferences.soundEnabled} isDisabled={controlsDisabled}
-                    onClick={() => savePreferences({ ...preferences, soundEnabled: !preferences.soundEnabled })} />
-                </div>
+                <p className="sr-only" role="status">{status}</p>
                 <div className="timer-panel-top">
                   <div className="mode-selector" role="group" aria-label={copy.timerModes}>
                     {MODES.map((mode) => (
                       <button key={mode} type="button" aria-pressed={timer.mode === mode}
                         disabled={controlsDisabled || (isRunning && timer.mode !== mode)}
                         title={isRunning && timer.mode !== mode ? copy.pauseToChangeMode : undefined}
-                        onClick={() => pomodoro.changeMode(mode)}>{copy.modeLabels[mode]}</button>
+                        onClick={() => pomodoro.changeMode(mode)}><span className="button-label">{copy.modeLabels[mode]}</span></button>
                     ))}
                   </div>
+                  <Button label={preferences.soundEnabled ? copy.muteSound : copy.enableSound}
+                    variant="secondary" size="lg" isIconOnly icon={<Icon name={preferences.soundEnabled ? "sound" : "muted"} />}
+                    className="secondary-icon-button sound-button" aria-pressed={preferences.soundEnabled} isDisabled={controlsDisabled}
+                    onClick={() => savePreferences({ ...preferences, soundEnabled: !preferences.soundEnabled })} />
                 </div>
-                <TimerFace timer={timer} getNow={getNow} active={activePage === "pomodoro"}
-                  time={time} label={completed ? copy.completed : copy.modeLabels[timer.mode]} />
+                <TimerFace timer={timer} getNow={getNow} active={activePage === "pomodoro"} time={time} />
                 <div className="timer-actions">
                   <Button label={primaryLabel} variant="primary" size="lg" className="primary-action" isDisabled={controlsDisabled}
                     icon={<Icon name={isRunning ? "pause" : completed ? "arrow" : "play"} width="19" height="19" />}
                     onClick={primaryAction} />
-                  <Button label={copy.reset} variant="secondary" size="lg" isIconOnly
-                    icon={<Icon name="reset" />} className="reset-action" onClick={reset} isDisabled={controlsDisabled} />
+                  <HoldActionButton label={copy.holdToResetTimer} icon={<Icon name="reset" />}
+                    className="reset-action secondary-icon-button" onHold={reset} disabled={controlsDisabled || activePage !== "pomodoro"} />
                 </div>
               </section>
 
               <aside className="session-aside" aria-label={copy.studyRhythm}>
                 <section className="today-panel secondary-card" aria-labelledby="today-heading">
-                  <div className="section-heading"><h2 id="today-heading">{copy.todayTitle}</h2></div>
+                  <div className="section-heading">
+                    <h2 id="today-heading">{copy.focusSummary}</h2>
+                    <a className="today-streak" href={`#${STREAK_CARD_ID}`} data-earned={streakEarnedToday}
+                      aria-label={copy.streak.openCard} aria-describedby="today-streak-status">
+                      <Icon name="flame" width="26" height="26" />
+                      {streakEarnedToday && <Icon name="check" className="today-streak-check" width="16" height="16" strokeWidth="3.8" />}
+                    </a>
+                    <span id="today-streak-status" className="sr-only" role="status">
+                      {streakEarnedToday ? copy.streak.earnedToday : copy.streak.pendingToday}
+                    </span>
+                  </div>
                   <div className="today-total"><strong data-testid="today-sessions">{todayActivity.sessions}</strong><span>{copy.sessionUnit(todayActivity.sessions)}</span></div>
                   <dl className="today-metrics">
                     <div><dt>{copy.focusMinutesLabel}</dt><dd>{todayActivity.minutes}<span> min</span></dd></div>
@@ -363,22 +403,18 @@ export function App() {
               </div>,
               activity: activityPage,
               planning: <PlanningPage active={activePage === "planning"} exams={pomodoro.exams} creditSystem={preferences.creditSystem} sessionMonths={pomodoro.sessionMonths}
-                monthLabels={monthLabels} dateFormat={preferences.dateFormat} now={now}
+                monthLabels={monthLabels} dateFormat={preferences.dateFormat} now={now} currentYear={currentPlanningYear}
+                preferredYear={preferences.planningYear} yearChoices={planningYears}
                 disabled={controlsDisabled} status={syncMessage} copy={copy} onChange={pomodoro.changePlanning} />,
               settings: <SettingsPage preferences={preferences} active={activePage === "settings"} disabled={controlsDisabled}
-                sessionMonths={pomodoro.sessionMonths} monthLabels={monthLabels} status={syncMessage} onSessionMonthsChange={pomodoro.changePlanning}
-                onSave={async (nextPreferences, sessionMonthsDraft) => {
-                  const saved = await savePreferences(nextPreferences, sessionMonthsDraft);
-                  if (saved) setNotice("preferencesSaved");
-                  return saved;
-                }}
+                activityYears={activityYears} planningYears={planningYears} sessionMonths={pomodoro.sessionMonths} monthLabels={monthLabels}
+                status={syncMessage} onSessionMonthsChange={pomodoro.changePlanning} onSave={savePreferences}
                 onPreviewSound={pomodoro.previewSound} />,
             }} />
 
             <SiteFooter copy={copy} />
           </main>
         </div>
-        <div className={`toast ${notice ? "is-visible" : ""}`} role="status">{notice && <><Icon name="check" width="17" height="17" />{copy[notice]}</>}</div>
       </div>
     </Theme>
   );

@@ -1,15 +1,7 @@
 import { useMemo, useState, type CSSProperties } from "react";
-import { monthlyFocus, type ActivityDay } from "./activity.ts";
+import { focusAveragePath, monthlyFocus, type ActivityDay } from "./activity.ts";
 import type { Messages } from "./i18n.ts";
 import { SelectMenu } from "./SelectMenu.tsx";
-
-function averageCurve(values: readonly number[], axisMax: number): string {
-  const levels = values.map((value) => 100 * (1 - value / axisMax));
-  if (levels.length === 1) return `M 0.28 ${levels[0]} H 0.72`;
-  return levels.reduce((path, level, index) => index === 0
-    ? `M 0.5 ${level}`
-    : `${path} C ${index} ${levels[index - 1]} ${index} ${level} ${index + 0.5} ${level}`, "");
-}
 
 export function TimeTracking({ days, today, year, copy }: {
   days: Record<string, ActivityDay>;
@@ -35,7 +27,7 @@ export function TimeTracking({ days, today, year, copy }: {
   const step = [1, 2, 2.5, 5, 10].map((factor) => factor * magnitude).find((candidate) => candidate >= targetStep)!;
   const axisMax = 4 * step;
   const recordLevel = 100 * (1 - record / axisMax);
-  const curve = averageCurve(averages, axisMax);
+  const curve = focusAveragePath(averages, axisMax);
   const tickDays = [1, 5, 10, 15, 20, 25, daysInMonth];
   const dateAt = (day: number) => new Date(first.getFullYear(), first.getMonth(), day, 12);
 
@@ -71,14 +63,14 @@ export function TimeTracking({ days, today, year, copy }: {
                   setSelection({ month: monthKey, day: next });
                   event.currentTarget.parentElement?.querySelector<HTMLButtonElement>(`[data-tracking-day="${next}"]`)?.focus();
                 }}>
-                <span className="time-tracking-bar" aria-hidden="true" style={{ height: `${100 * value / axisMax}%` }} />
+                {value > 0 && <span className="time-tracking-bar" aria-hidden="true" style={{ height: `${100 * value / axisMax}%` }} />}
               </button>;
             })}
           </div>
           <svg className="time-tracking-lines" viewBox={`0 0 ${daysInMonth} 100`} preserveAspectRatio="none" aria-hidden="true">
             {record > 0 && <line className="time-tracking-record" x1="0" x2={daysInMonth} y1={recordLevel} y2={recordLevel} />}
             {curve && <>
-              <path className="time-tracking-average-halo" d={curve} />
+              <path className="time-tracking-average-outline" d={curve} />
               <path className="time-tracking-average" d={curve} />
             </>}
           </svg>

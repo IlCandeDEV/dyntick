@@ -30,17 +30,25 @@ At some point I thought that maybe other people would take advantage of this too
 - Sound alarm for timer
 - Study cycle map to better manage study session
 - Stats for every session
+- Larger timer dial with centered digits and outer tick marks
 
 ### Activity:
 - Activity tracker for session
 - GitHub style calendar visualization
 - Monthly focus-time chart with a seven-day average and an all-time daily high
 - Activity history
+- Monthly study stats, daily streaks and seed-to-flower milestones
 
 ### Planning:
 - Exam planning and subdivision for each session/semester
 - Automatic course credit calculation
 - Exam dates, customizable session months and support for multiple credit systems
+- Completed exams and an upcoming exam countdown with its date, session and credits
+- Session workload labels and credit ranges based on the selected credit system
+
+### Settings
+- Default years for Activity and Planning and a year-first date format
+- Hold-to-confirm actions and inline save confirmation
 
 ### Sync:
 - Sync data across all devices that can reach your network

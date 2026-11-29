@@ -1,20 +1,27 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import { Switch } from "@astryxdesign/core/Switch";
+import { HoldActionButton } from "./HoldActionButton.tsx";
 import { Icon } from "./Icons.tsx";
 import { SelectMenu } from "./SelectMenu.tsx";
 import { parsePreferences } from "./storage.ts";
-import { DEFAULT_PREFERENCES, MAX_CYCLE_SESSIONS, type Preferences } from "./timer.ts";
+import { DEFAULT_PREFERENCES, isActivityYear, MAX_CYCLE_SESSIONS, type Preferences } from "./timer.ts";
 import { messagesFor, type Messages } from "./i18n.ts";
 import {
-  CREDIT_SYSTEMS, DATE_FORMATS, DEFAULT_SESSION_MONTHS, EXAM_MONTHS, EXAM_SESSIONS, formatSessionMonths, isCreditSystem, isDateFormat, type ExamMonth, type ExamSession, type MonthLabel,
+  CREDIT_SYSTEMS, DATE_FORMATS, DEFAULT_SESSION_MONTHS, EXAM_MONTHS, EXAM_SESSIONS, formatAcademicYear, formatSessionMonths, isCreditSystem, isDateFormat, isPlanningYear, type ExamMonth, type ExamSession, type MonthLabel,
   type SessionMonths, type SessionMonthsAction,
 } from "./planning.ts";
 
 type PlanningCopy = Messages["planning"];
+type SaveFeedback = "idle" | "saving" | "unconfirmed" | { savedAt: number; fading?: true };
+
+const SAVE_CONFIRMATION_MS = 5000;
+const SAVE_CONFIRMATION_FADE_MS = 320;
 
 interface Props {
   preferences: Preferences;
+  activityYears: readonly number[];
+  planningYears: readonly number[];
   sessionMonths: Readonly<SessionMonths>;
   monthLabels: readonly MonthLabel[];
   active: boolean;
@@ -91,36 +98,57 @@ function SessionMonthsEditor({ session, months, labels, copy, disabled, status, 
   );
 }
 
-export function SettingsPage({ preferences, sessionMonths, monthLabels, active, status,
+export function SettingsPage({ preferences, activityYears, planningYears, sessionMonths, monthLabels, active, status,
   onSave, onSessionMonthsChange, onPreviewSound, disabled = false }: Props) {
   const form = useRef<HTMLFormElement>(null);
   const [sound, setSound] = useState(preferences.soundEnabled);
   const [theme, setTheme] = useState(preferences.theme);
   const [creditSystem, setCreditSystem] = useState(preferences.creditSystem);
   const [dateFormat, setDateFormat] = useState(preferences.dateFormat);
+  const [activityYear, setActivityYear] = useState(preferences.activityYear);
+  const [planningYear, setPlanningYear] = useState(preferences.planningYear);
   const [soundUnavailable, setSoundUnavailable] = useState(false);
   const [monthSession, setMonthSession] = useState<ExamSession | null>(null);
   const [sessionMonthsDraft, setSessionMonthsDraft] = useState<Readonly<SessionMonths> | null>(null);
+  const [saveFeedback, setSaveFeedback] = useState<SaveFeedback>("idle");
+  const confirmation = typeof saveFeedback === "object" ? saveFeedback : null;
+  const feedbackState = typeof saveFeedback === "object" ? "saved" : saveFeedback;
+  const saving = feedbackState === "saving";
   const shownSessionMonths = sessionMonthsDraft ?? sessionMonths;
   const copy = messagesFor(preferences.language);
+  const saveMessage = saving ? copy.preferencesSaving : feedbackState === "saved" ? copy.preferencesSaved
+    : feedbackState === "unconfirmed" ? status : "";
   const dismissMonths = useCallback(() => setMonthSession(null), []);
+  const clearSaveFeedback = () => setSaveFeedback("idle");
 
   useEffect(() => setSound(preferences.soundEnabled), [preferences.soundEnabled]);
   useEffect(() => setTheme(preferences.theme), [preferences.theme]);
   useEffect(() => setCreditSystem(preferences.creditSystem), [preferences.creditSystem]);
   useEffect(() => setDateFormat(preferences.dateFormat), [preferences.dateFormat]);
+  useEffect(() => setActivityYear(preferences.activityYear), [preferences.activityYear]);
+  useEffect(() => setPlanningYear(preferences.planningYear), [preferences.planningYear]);
   useEffect(() => { if (!active) dismissMonths(); }, [active, dismissMonths]);
+  useEffect(() => {
+    if (typeof saveFeedback !== "object") return;
+    const { fading } = saveFeedback;
+    const next: SaveFeedback = fading ? "idle" : { ...saveFeedback, fading: true };
+    const timeout = window.setTimeout(() => {
+      setSaveFeedback((current) => current === saveFeedback ? next : current);
+    }, fading ? SAVE_CONFIRMATION_FADE_MS : SAVE_CONFIRMATION_MS);
+    return () => window.clearTimeout(timeout);
+  }, [saveFeedback]);
   useEffect(() => {
     if (sessionMonthsDraft && EXAM_SESSIONS.every((session) => sameMonths(sessionMonthsDraft[session], sessionMonths[session]))) {
       setSessionMonthsDraft(null);
     }
   }, [sessionMonths, sessionMonthsDraft]);
 
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (disabled) return;
+    if (disabled || saving) return;
     const data = new FormData(event.currentTarget);
-    onSave(parsePreferences(JSON.stringify({
+    setSaveFeedback("saving");
+    const saved = await onSave(parsePreferences(JSON.stringify({
       ...preferences,
       focusMinutes: Number(data.get("focusMinutes")),
       shortBreakMinutes: Number(data.get("shortBreakMinutes")),
@@ -130,12 +158,16 @@ export function SettingsPage({ preferences, sessionMonths, monthLabels, active, 
       theme,
       creditSystem,
       dateFormat,
+      activityYear,
+      planningYear,
     })), sessionMonthsDraft ?? undefined);
+    setSaveFeedback(saved ? { savedAt: performance.now() } : "unconfirmed");
   };
 
   const restoreDefaults = () => {
     const element = form.current;
     if (!element) return;
+    clearSaveFeedback();
     for (const key of ["focusMinutes", "shortBreakMinutes", "longBreakMinutes", "longBreakInterval"] as const) {
       const input = element.elements.namedItem(key);
       if (input instanceof HTMLInputElement) {
@@ -146,6 +178,8 @@ export function SettingsPage({ preferences, sessionMonths, monthLabels, active, 
     setTheme(DEFAULT_PREFERENCES.theme);
     setCreditSystem(DEFAULT_PREFERENCES.creditSystem);
     setDateFormat(DEFAULT_PREFERENCES.dateFormat);
+    setActivityYear(DEFAULT_PREFERENCES.activityYear);
+    setPlanningYear(DEFAULT_PREFERENCES.planningYear);
     setSoundUnavailable(false);
     setSessionMonthsDraft(DEFAULT_SESSION_MONTHS);
   };
@@ -156,21 +190,29 @@ export function SettingsPage({ preferences, sessionMonths, monthLabels, active, 
         <header className="settings-header">
           <h2 id="settings-title">{copy.settingsLink}</h2>
         </header>
-        <form ref={form} onSubmit={submit}>
+        <form ref={form} onSubmit={submit} onInput={clearSaveFeedback}>
           <section className="settings-category" aria-labelledby="settings-general-title">
             <h3 id="settings-general-title">{copy.settingsGeneral}</h3>
-            <div className="settings-general-fields">
+            <div className="settings-select-row">
               <SelectMenu label={copy.appearance} icon={theme === "system" ? "display" : theme === "light" ? "sun" : "moon"}
                 isLabelHidden={false} isDisabled={disabled} value={theme} options={[
                   { value: "system", label: copy.systemTheme },
                   { value: "light", label: copy.light },
                   { value: "dark", label: copy.dark },
                 ]} onChange={(value) => {
-                  if (value === "system" || value === "light" || value === "dark") setTheme(value);
+                  if (value === "system" || value === "light" || value === "dark") {
+                    setTheme(value);
+                    clearSaveFeedback();
+                  }
                 }} />
               <SelectMenu label={copy.dateFormatLabel} icon="calendar" isLabelHidden={false} isDisabled={disabled} value={dateFormat}
                 options={DATE_FORMATS.map((format) => ({ value: format, label: `${copy.dateFormatNames[format]} (${copy.datePatterns[format]})` }))}
-                onChange={(value) => { if (isDateFormat(value)) setDateFormat(value); }} />
+                onChange={(value) => {
+                  if (isDateFormat(value)) {
+                    setDateFormat(value);
+                    clearSaveFeedback();
+                  }
+                }} />
             </div>
           </section>
           <section className="settings-category" aria-labelledby="settings-pomodoro-title">
@@ -178,7 +220,6 @@ export function SettingsPage({ preferences, sessionMonths, monthLabels, active, 
             <div className="settings-pomodoro-fields">
               <fieldset className="settings-fieldset" disabled={disabled}>
                 <legend>{copy.durationLegend}</legend>
-                <p className="settings-description">{copy.durationDescription}</p>
                 <div className="duration-fields">
                   {([
                     ["focusMinutes", copy.modeLabels.focus],
@@ -203,12 +244,15 @@ export function SettingsPage({ preferences, sessionMonths, monthLabels, active, 
                     <span aria-hidden="true">{copy.sessionsUnit}</span>
                   </span>
                 </label>
-                <p className="field-hint">{copy.durationHint}</p>
+                <p className="study-card-note"><Icon name="info" width="16" height="16" />{copy.durationHint}</p>
               </fieldset>
               <fieldset className="settings-fieldset" disabled={disabled}>
                 <legend>{copy.soundLegend}</legend>
                 <div className="sound-setting">
-                  <Switch label={copy.soundLabel} value={sound} onChange={setSound}
+                  <Switch label={copy.soundLabel} value={sound} onChange={(value) => {
+                    setSound(value);
+                    clearSaveFeedback();
+                  }}
                     labelPosition="start" labelSpacing="spread" width="100%" />
                   <Button label={copy.previewSound} variant="ghost" size="sm" isDisabled={!sound}
                     className="settings-secondary-action" icon={<Icon name="sound" width="16" height="16" />}
@@ -223,14 +267,42 @@ export function SettingsPage({ preferences, sessionMonths, monthLabels, active, 
           </section>
           <section className="settings-category" aria-labelledby="settings-activity-title">
             <h3 id="settings-activity-title">{copy.activityLink}</h3>
-            <p className="settings-empty">{copy.noActivitySettings}</p>
+            <SelectMenu label={copy.defaultActivityYear} icon="calendar" className="settings-select-field"
+              isLabelHidden={false} isDisabled={disabled} value={activityYear === null ? "current" : String(activityYear)}
+              options={[
+                { value: "current", label: copy.currentActivityYear },
+                ...activityYears.map((year) => ({ value: String(year), label: String(year) })),
+              ]} onChange={(value) => {
+                const year = Number(value);
+                if (value === "current") setActivityYear(null);
+                else if (isActivityYear(year)) setActivityYear(year);
+                clearSaveFeedback();
+              }} />
           </section>
           <section className="settings-category" aria-labelledby="settings-planning-title">
             <h3 id="settings-planning-title">{copy.planning.title}</h3>
-            <SelectMenu label={copy.planning.creditSystem} icon="book" className="settings-credit-field"
-              isLabelHidden={false} isDisabled={disabled} value={creditSystem}
-              options={CREDIT_SYSTEMS.map((system) => ({ value: system, label: system }))}
-              onChange={(value) => { if (isCreditSystem(value)) setCreditSystem(value); }} />
+            <div className="settings-select-row">
+              <SelectMenu label={copy.planning.defaultPlanningYear} icon="calendar"
+                isLabelHidden={false} isDisabled={disabled} value={planningYear === null ? "current" : String(planningYear)}
+                options={[
+                  { value: "current", label: copy.planning.currentAcademicYear },
+                  ...planningYears.map((year) => ({ value: String(year), label: formatAcademicYear(year) })),
+                ]} onChange={(value) => {
+                  const year = Number(value);
+                  if (value === "current") setPlanningYear(null);
+                  else if (isPlanningYear(year)) setPlanningYear(year);
+                  clearSaveFeedback();
+                }} />
+              <SelectMenu label={copy.planning.creditSystem} icon="graduation-cap"
+                isLabelHidden={false} isDisabled={disabled} value={creditSystem}
+                options={CREDIT_SYSTEMS.map((system) => ({ value: system, label: system }))}
+                onChange={(value) => {
+                  if (isCreditSystem(value)) {
+                    setCreditSystem(value);
+                    clearSaveFeedback();
+                  }
+                }} />
+            </div>
             <section className="settings-exam-periods" aria-labelledby="settings-exam-periods-title">
               <h4 id="settings-exam-periods-title">{copy.planning.examPeriods}</h4>
               <ul className="settings-exam-period-list" role="list">
@@ -249,9 +321,22 @@ export function SettingsPage({ preferences, sessionMonths, monthLabels, active, 
             </section>
           </section>
           <footer className="settings-footer">
-            <Button label={copy.restoreDefaults} type="button" variant="ghost" className="settings-secondary-action"
-              onClick={restoreDefaults} isDisabled={disabled} />
-            <Button label={copy.savePreferences} type="submit" variant="primary" className="save-button" isDisabled={disabled} />
+            <HoldActionButton label={copy.holdToRestoreDefaults} className="settings-secondary-action"
+              onHold={restoreDefaults} disabled={disabled || saving || !active || monthSession !== null} />
+            <div className="settings-save-actions">
+              <div className="settings-save-feedback" role="status" aria-atomic="true">
+                {saveMessage && <span className="settings-save-message" data-state={feedbackState}
+                  data-fading={confirmation?.fading} key={confirmation?.savedAt ?? feedbackState}
+                  style={{ "--save-confirmation-fade": `${SAVE_CONFIRMATION_FADE_MS}ms` } as CSSProperties}>
+                  <span className="settings-save-symbol" aria-hidden="true">
+                    {saving ? <span className="settings-save-spinner" />
+                      : <Icon name={feedbackState === "saved" ? "check" : "info"} width="15" height="15" />}
+                  </span>
+                  <span>{saveMessage}</span>
+                </span>}
+              </div>
+              <Button label={copy.savePreferences} type="submit" variant="primary" className="save-button" isDisabled={disabled || saving} />
+            </div>
           </footer>
         </form>
       </section>
@@ -263,11 +348,12 @@ export function SettingsPage({ preferences, sessionMonths, monthLabels, active, 
           <div><dt><kbd>{copy.spaceKey}</kbd></dt><dd>{copy.startPauseShortcut}</dd></div>
           <div><dt><kbd>R</kbd></dt><dd>{copy.resetShortcut}</dd></div>
         </dl>
-        <p>{copy.keyboardTipsNote}</p>
+        <p className="study-card-note"><Icon name="info" width="16" height="16" /><span>{copy.keyboardTipsNote}</span></p>
       </aside>
       {active && monthSession && <SessionMonthsEditor key={monthSession} session={monthSession} months={shownSessionMonths[monthSession]}
         labels={monthLabels} copy={copy.planning} disabled={disabled} status={status} staged={sessionMonthsDraft !== null}
         onChange={(action) => {
+          clearSaveFeedback();
           if (sessionMonthsDraft) setSessionMonthsDraft({ ...sessionMonthsDraft, [action.session]: action.months });
           else onSessionMonthsChange(action);
         }} onDismiss={dismissMonths} />}

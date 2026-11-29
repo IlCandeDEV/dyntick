@@ -1,7 +1,8 @@
-import { isCreditSystem, isDateFormat } from "./planning.ts";
+import { isCreditSystem, isDateFormat, isPlanningYear } from "./planning.ts";
 import {
   createTimer,
   DEFAULT_PREFERENCES,
+  isActivityYear,
   isLanguage,
   MAX_CYCLE_SESSIONS,
   MODES,
@@ -48,6 +49,8 @@ export function parsePreferences(raw: string | null): Preferences {
     if (isLanguage(value.language)) defaults.language = value.language;
     if (isCreditSystem(value.creditSystem)) defaults.creditSystem = value.creditSystem;
     if (isDateFormat(value.dateFormat)) defaults.dateFormat = value.dateFormat;
+    if (isActivityYear(value.activityYear)) defaults.activityYear = value.activityYear;
+    if (isPlanningYear(value.planningYear)) defaults.planningYear = value.planningYear;
   } catch { /* A damaged or older preference file must not prevent opening the app. */ }
   return defaults;
 }

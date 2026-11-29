@@ -33,7 +33,7 @@ export function CycleMap({ preferences, timer, copy }: { preferences: Preference
           <svg className="cycle-map-track" width="100%" height={layout.height}
             viewBox={`0 0 ${layout.width} ${layout.height}`} aria-hidden="true">
             <ellipse cx={layout.width / 2} cy={layout.height / 2} rx={layout.rx} ry={layout.ry} />
-            {layout.arrows.map((point, index) => <path key={index} d="m-3-3 3 3-3 3"
+            {layout.arrows.map((point, index) => <path key={index} d="M -3.5 -3.5 0 0 -3.5 3.5"
               transform={`translate(${point.x} ${point.y}) rotate(${point.angle})`} />)}
           </svg>
           <ol className="cycle-map-nodes" aria-label={copy.cycleSessions}>
@@ -57,10 +57,10 @@ export function CycleMap({ preferences, timer, copy }: { preferences: Preference
                     setInspection(phases[target].id);
                     event.currentTarget.closest("ol")?.querySelectorAll<HTMLButtonElement>("button")[target]?.focus({ preventScroll: true });
                   }}>
-                  <span className="cycle-node-face">{phase.done ? <Icon name="check" width="16" height="16" />
-                    : phase.mode === "focus" ? phase.session
+                  <span className="cycle-node-face">{phase.done ? <Icon name="check" width="18" height="18" />
+                    : phase.mode === "focus" ? <span className="button-label">{phase.session}</span>
                     : <Icon name={phase.mode === "longBreak" ? "cup" : "pause"}
-                      width={phase.mode === "longBreak" ? 20 : 16} height={phase.mode === "longBreak" ? 20 : 16} />}</span>
+                      width={phase.mode === "longBreak" ? 22 : 18} height={phase.mode === "longBreak" ? 22 : 18} />}</span>
                 </button>
               </li>;
             })}

@@ -1,7 +1,8 @@
-import type { FocusCompletion } from "./timer.ts";
+import { FIRST_ACTIVITY_YEAR, isActivityYear, type FocusCompletion } from "./timer.ts";
 import { readStorage, type StorageLike } from "./storage.ts";
 
 export const ACTIVITY_KEY = "dyntick.activity.v1";
+export const ACTIVITY_MINUTE_LEVELS = [0, 1, 25, 50, 100] as const;
 
 export interface StudyActivity {
   version: 1;
@@ -11,6 +12,23 @@ export interface StudyActivity {
 export interface ActivityDay {
   sessions: number;
   minutes: number;
+}
+
+export interface StudyStreak {
+  days: number;
+  start: string;
+  end: string;
+}
+
+const STREAK_MILESTONES = [5, 7, 14, 30, 60, 180, 360] as const;
+
+export function studyStreakMilestones(longestStreak: number) {
+  const milestones = STREAK_MILESTONES.map((days) => ({ days, earned: days <= longestStreak }));
+  return { milestones, next: milestones.find((milestone) => !milestone.earned)?.days ?? null };
+}
+
+export function activityLevel(minutes: number): number {
+  return ACTIVITY_MINUTE_LEVELS.reduce<number>((level, minimum, index) => minutes >= minimum ? index : level, 0);
 }
 
 export function localDayKey(date: Date): string {
@@ -86,6 +104,59 @@ export function activityDays(activity: StudyActivity): Record<string, ActivityDa
   return days;
 }
 
+export function currentStudyStreak(days: Record<string, ActivityDay>, today: string): number {
+  // The keys already represent local days. Advance the date labels in UTC to avoid clock changes.
+  const date = new Date(`${today}T00:00:00Z`);
+  if (!Number.isFinite(date.getTime())) return 0;
+  // Yesterday's streak stays active until the current day ends.
+  if (!days[today]?.sessions) date.setUTCDate(date.getUTCDate() - 1);
+  let count = 0;
+  while ((days[date.toISOString().slice(0, 10)]?.sessions ?? 0) > 0) {
+    count++;
+    date.setUTCDate(date.getUTCDate() - 1);
+  }
+  return count;
+}
+
+function hasElapsedDay(day: string, today: string): boolean {
+  return day.length < today.length || (day.length === today.length && day <= today);
+}
+
+export function longestStudyStreak(days: Record<string, ActivityDay>, today: string): StudyStreak | null {
+  const studied = Object.keys(days)
+    .filter((day) => days[day].sessions > 0 && hasElapsedDay(day, today))
+    .map((date) => ({ date, midnight: Date.parse(`${date}T00:00:00Z`) }))
+    .filter(({ midnight }) => Number.isFinite(midnight))
+    .sort((a, b) => a.midnight - b.midnight);
+  let previous = -Infinity;
+  let start = "";
+  let count = 0;
+  let longest: StudyStreak | null = null;
+  for (const { date, midnight } of studied) {
+    // Compare local calendar labels at UTC midnight so changes of clock cannot break a streak.
+    if (midnight - previous !== 86_400_000) {
+      start = date;
+      count = 0;
+    }
+    count++;
+    if (!longest || count >= longest.days) longest = { days: count, start, end: date };
+    previous = midnight;
+  }
+  return longest;
+}
+
+export function bestStudyDay(days: Record<string, ActivityDay>, today: string, year?: number) {
+  const yearPrefix = year === undefined ? "" : `${year}-`;
+  let best: { date: string; minutes: number } | null = null;
+  for (const [date, { minutes }] of Object.entries(days)) {
+    if (minutes <= 0 || !date.startsWith(yearPrefix) || !hasElapsedDay(date, today)) continue;
+    if (!best || minutes > best.minutes || (minutes === best.minutes && hasElapsedDay(best.date, date))) {
+      best = { date, minutes };
+    }
+  }
+  return best;
+}
+
 export function calendarMonths(year: number) {
   return Array.from({ length: 12 }, (_, month) => {
     const first = new Date(year, month, 1, 12);
@@ -96,7 +167,18 @@ export function calendarMonths(year: number) {
   });
 }
 
-export function monthlyFocus(days: Record<string, ActivityDay>, today: string, period?: { year: number; month: number }) {
+export function activityCalendarYears(days: Record<string, ActivityDay>, currentYear: number, preferredYear: number | null): number[] {
+  const years = new Set([Math.max(FIRST_ACTIVITY_YEAR, currentYear)]);
+  if (isActivityYear(currentYear - 1)) years.add(currentYear - 1);
+  if (isActivityYear(preferredYear)) years.add(preferredYear);
+  for (const day of Object.keys(days)) {
+    const year = Number(day.split("-", 1)[0]);
+    if (isActivityYear(year) && year <= currentYear) years.add(year);
+  }
+  return [...years].sort((a, b) => b - a);
+}
+
+function monthActivity(days: Record<string, ActivityDay>, today: string, period?: { year: number; month: number }) {
   const [currentYear, currentMonth, dayOfMonth] = today.split("-").map(Number);
   const { year, month } = period ?? { year: currentYear, month: currentMonth };
   const first = new Date(year, month - 1, 1, 12);
@@ -104,18 +186,73 @@ export function monthlyFocus(days: Record<string, ActivityDay>, today: string, p
   const monthKey = localDayKey(first).slice(0, -3);
   const currentMonthKey = today.slice(0, -3);
   const elapsed = monthKey < currentMonthKey ? daysInMonth : monthKey === currentMonthKey ? dayOfMonth : 0;
-  const minutes = Array.from({ length: elapsed }, (_, index) =>
-    days[`${monthKey}-${String(index + 1).padStart(2, "0")}`]?.minutes ?? 0);
+  const elapsedDays = Array.from({ length: elapsed }, (_, index): ActivityDay | undefined =>
+    days[`${monthKey}-${String(index + 1).padStart(2, "0")}`]);
+  return { first, monthKey, daysInMonth, elapsedDays };
+}
+
+export function monthlyStudyStats(days: Record<string, ActivityDay>, today: string) {
+  const current = monthActivity(days, today);
+  const previousMonth = new Date(current.first.getFullYear(), current.first.getMonth() - 1, 1, 12);
+  const previous = monthActivity(days, today, { year: previousMonth.getFullYear(), month: previousMonth.getMonth() + 1 });
+  // Compare equal spans even when the previous month had fewer days.
+  const comparedDays = Math.min(current.elapsedDays.length, previous.daysInMonth);
+  let focusMinutes = 0;
+  let studyDays = 0;
+  let comparedMinutes = 0;
+  let previousMinutes = 0;
+  let comparedStudyDays = 0;
+  let previousStudyDays = 0;
+  for (const [index, day] of current.elapsedDays.entries()) {
+    const minutes = day?.minutes ?? 0;
+    const studied = (day?.sessions ?? 0) > 0;
+    focusMinutes += minutes;
+    if (studied) studyDays++;
+    if (index < comparedDays) {
+      const previousDay = previous.elapsedDays[index];
+      comparedMinutes += minutes;
+      previousMinutes += previousDay?.minutes ?? 0;
+      if (studied) comparedStudyDays++;
+      if ((previousDay?.sessions ?? 0) > 0) previousStudyDays++;
+    }
+  }
+  return {
+    focusMinutes, studyDays, elapsedDays: current.elapsedDays.length,
+    focusChange: previousMinutes > 0 ? (comparedMinutes - previousMinutes) / previousMinutes : null,
+    studyDaysChange: previousStudyDays > 0 ? (comparedStudyDays - previousStudyDays) / previousStudyDays : null,
+  };
+}
+
+export function monthlyFocus(days: Record<string, ActivityDay>, today: string, period?: { year: number; month: number }) {
+  const { first, monthKey, daysInMonth, elapsedDays } = monthActivity(days, today, period);
+  const minutes = elapsedDays.map((day) => day?.minutes ?? 0);
   let windowTotal = 0;
   const averages = minutes.map((value, index) => {
     windowTotal += value - (minutes[index - 7] ?? 0);
     return windowTotal / Math.min(index + 1, 7);
   });
-  const record = Object.entries(days).reduce((highest, [date, entry]) => {
-    const hasElapsed = date.length < today.length || (date.length === today.length && date <= today);
-    return hasElapsed ? Math.max(highest, entry.minutes) : highest;
-  }, 0);
+  const record = bestStudyDay(days, today)?.minutes ?? 0;
   return { first, monthKey, daysInMonth, minutes, averages, record };
+}
+
+export function focusAveragePath(values: readonly number[], axisMax: number): string {
+  if (values.length === 0) return "";
+  const levels = values.map((value) => 100 * (1 - value / axisMax));
+  if (levels.length === 1) return `M 0.28 ${levels[0]} H 0.72`;
+
+  const slopes = levels.map((level, index) => {
+    const before = level - (levels[index - 1] ?? level);
+    const after = (levels[index + 1] ?? level) - level;
+    // Share a tangent across each point and flatten it at changes in direction.
+    return before * after > 0 ? 2 * before * after / (before + after) : 0;
+  });
+  const segments = levels.slice(1).map((end, index) => {
+    const x = index + 0.5;
+    const startControl = levels[index] + slopes[index] / 3;
+    const endControl = end - slopes[index + 1] / 3;
+    return `C ${x + 1 / 3} ${startControl} ${x + 2 / 3} ${endControl} ${x + 1} ${end}`;
+  });
+  return [`M 0.5 ${levels[0]}`, ...segments].join(" ");
 }
 
 export function sameActivity(left: StudyActivity, right: StudyActivity): boolean {

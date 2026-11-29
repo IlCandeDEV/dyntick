@@ -1,8 +1,9 @@
 import { test } from "bun:test";
-import { deepEqual, equal, notEqual, strictEqual } from "node:assert/strict";
+import { deepEqual, equal, notEqual, ok, strictEqual } from "node:assert/strict";
 import {
-  ACTIVITY_KEY, activityDays, calendarMonths, emptyActivity, localDayKey, mergeActivity, monthlyFocus, parseActivity,
-  persistActivity, recordCompletion, sameActivity, serializeActivity,
+  ACTIVITY_KEY, activityCalendarYears, activityDays, activityLevel, bestStudyDay, calendarMonths, currentStudyStreak, emptyActivity,
+  focusAveragePath, localDayKey, longestStudyStreak, mergeActivity, monthlyFocus, monthlyStudyStats, parseActivity,
+  persistActivity, recordCompletion, sameActivity, serializeActivity, studyStreakMilestones,
 } from "../src/activity.ts";
 import { parseTimer, type StorageLike } from "../src/storage.ts";
 import {
@@ -15,6 +16,101 @@ const start = new Date(2026, 10, 12, 23, 30).getTime();
 const completion = (id: string, completedAt = start, minutes = 25): FocusCompletion =>
   ({ id, completedAt, minutes });
 
+test("activity colors use the displayed thresholds for focus minutes", () => {
+  deepEqual([0, 1, 24, 25, 49, 50, 99, 100, 180].map(activityLevel), [0, 1, 1, 2, 2, 3, 3, 4, 4]);
+});
+
+test("streaks count focus days once across years and keep the record after a missed day", () => {
+  const activity = emptyActivity();
+  for (const [id, date] of [
+    ["first-day", new Date(2024, 11, 30, 12)],
+    ["second-day", new Date(2024, 11, 31, 12)],
+    ["second-session", new Date(2024, 11, 31, 16)],
+    ["third-day", new Date(2025, 0, 1, 12)],
+    ["new-streak", new Date(2025, 0, 4, 12)],
+  ] as const) activity.entries[id] = completion(id, date.getTime());
+  const days = activityDays(activity);
+  equal(currentStudyStreak({}, "2025-01-01"), 0);
+  equal(currentStudyStreak(days, "2024-12-29"), 0);
+  equal(currentStudyStreak(days, "2025-01-01"), 3);
+  equal(currentStudyStreak(days, "2025-01-02"), 3);
+  equal(currentStudyStreak(days, "2025-01-03"), 0);
+  equal(currentStudyStreak(days, "2025-01-04"), 1);
+  equal(longestStudyStreak({}, "2025-01-01"), null);
+  deepEqual(longestStudyStreak(days, "2024-12-30"), { days: 1, start: "2024-12-30", end: "2024-12-30" });
+  deepEqual(longestStudyStreak(days, "2025-01-04"), { days: 3, start: "2024-12-30", end: "2025-01-01" });
+  days["2025-01-05"] = { sessions: 1, minutes: 25 };
+  days["2025-01-06"] = { sessions: 1, minutes: 25 };
+  deepEqual(longestStudyStreak(days, "2025-01-06"), { days: 3, start: "2025-01-04", end: "2025-01-06" });
+});
+
+test("the best study day uses the selected year and prefers the latest day with the same total", () => {
+  const days = {
+    "2024-01-03": { sessions: 3, minutes: 75 },
+    "2023-12-31": { sessions: 1, minutes: 180 },
+    "2024-01-01": { sessions: 1, minutes: 75 },
+    "2024-01-04": { sessions: 2, minutes: 120 },
+  };
+  deepEqual(bestStudyDay(days, "2024-01-03", 2024), { date: "2024-01-03", minutes: 75 });
+  deepEqual(bestStudyDay(days, "2024-01-03", 2023), { date: "2023-12-31", minutes: 180 });
+  deepEqual(bestStudyDay(days, "2024-01-04", 2024), { date: "2024-01-04", minutes: 120 });
+  equal(bestStudyDay(days, "2024-01-04", 2025), null);
+});
+
+test("milestones start at five consecutive focus days and survive the end of that streak", () => {
+  const days = Object.fromEntries([1, 2, 3, 4, 5, 10].map((day) => [
+    `2026-11-${String(day).padStart(2, "0")}`, { sessions: 2, minutes: 50 },
+  ]));
+  const milestonesAt = (today: string) => studyStreakMilestones(longestStudyStreak(days, today)?.days ?? 0);
+  const locked = milestonesAt("2026-11-04");
+  deepEqual(locked.milestones.map(({ days }) => days), [5, 7, 14, 30, 60, 180, 360]);
+  ok(locked.milestones.every(({ earned }) => !earned));
+  equal(locked.next, 5);
+  const earnedFive = milestonesAt("2026-11-05");
+  deepEqual(earnedFive.milestones.filter(({ earned }) => earned).map(({ days }) => days), [5]);
+  equal(earnedFive.next, 7);
+  equal(currentStudyStreak(days, "2026-11-10"), 1);
+  deepEqual(milestonesAt("2026-11-10"), earnedFive);
+  equal(studyStreakMilestones(90).next, 180);
+  const beforeLast = studyStreakMilestones(359);
+  deepEqual(beforeLast.milestones.at(-1), { days: 360, earned: false });
+  equal(beforeLast.next, 360);
+  const all = studyStreakMilestones(360);
+  ok(all.milestones.every(({ earned }) => earned));
+  equal(all.next, null);
+});
+
+test("monthly stats compare the same elapsed days across years and count distinct study days", () => {
+  const days = {
+    "2024-12-01": { sessions: 1, minutes: 30 },
+    "2024-12-03": { sessions: 1, minutes: 30 },
+    "2024-12-04": { sessions: 1, minutes: 100 },
+    "2025-01-01": { sessions: 2, minutes: 22 },
+    "2025-01-02": { sessions: 1, minutes: 22 },
+    "2025-01-03": { sessions: 1, minutes: 22 },
+    "2025-01-04": { sessions: 1, minutes: 100 },
+  };
+  deepEqual(monthlyStudyStats(days, "2025-01-03"), {
+    focusMinutes: 66, studyDays: 3, elapsedDays: 3, focusChange: 0.1, studyDaysChange: 0.5,
+  });
+});
+
+test("monthly stats use the shorter month for comparison and omit a percentage with no baseline", () => {
+  const days = {
+    "2024-02-01": { sessions: 1, minutes: 50 },
+    "2024-02-29": { sessions: 1, minutes: 50 },
+    "2024-03-01": { sessions: 1, minutes: 110 },
+    "2024-03-31": { sessions: 1, minutes: 120 },
+  };
+  deepEqual(monthlyStudyStats(days, "2024-03-31"), {
+    focusMinutes: 230, studyDays: 2, elapsedDays: 31, focusChange: 0.1, studyDaysChange: -0.5,
+  });
+  deepEqual(monthlyStudyStats(days, "2024-02-01"), {
+    focusMinutes: 50, studyDays: 1, elapsedDays: 1, focusChange: null, studyDaysChange: null,
+  });
+  equal(monthlyStudyStats({}, "2024-01-01").studyDays, 0);
+});
+
 test("calendar months begin on their actual weekday and a leap day remains in February", () => {
   const months = calendarMonths(2024);
   equal(months.length, 12);
@@ -25,6 +121,37 @@ test("calendar months begin on their actual weekday and a leap day remains in Fe
   equal(localDayKey(months[2].dates[0]), "2024-03-01");
   equal(months.reduce((length, month) => length + month.dates.length, 0), 366);
   equal(calendarMonths(2025)[1].dates.length, 28);
+});
+
+test("activity-year settings offer current, previous, recorded and saved years from launch onward", () => {
+  const days = {
+    "2020-07-01": { sessions: 1, minutes: 25 },
+    "2025-07-01": { sessions: 1, minutes: 25 },
+    "2026-07-01": { sessions: 1, minutes: 25 },
+    "2026-07-02": { sessions: 1, minutes: 25 },
+    "2027-01-01": { sessions: 1, minutes: 25 },
+  };
+  deepEqual(activityCalendarYears(days, 2026, 2025), [2026]);
+  deepEqual(activityCalendarYears({}, 2027, null), [2027, 2026]);
+  deepEqual(activityCalendarYears(days, 2029, 2030), [2030, 2029, 2028, 2027, 2026]);
+});
+
+test("the average curve shares tangents at rising points and never overshoots its daily values", () => {
+  equal(focusAveragePath([], 100), "");
+  equal(focusAveragePath([25], 100), "M 0.28 75 H 0.72");
+  const segments = focusAveragePath([0, 25, 50, 50, 25], 100).split(" C ").slice(1)
+    .map((segment) => segment.split(" ").map(Number));
+  deepEqual(segments.map((segment) => segment[5]), [75, 50, 50, 75]);
+  equal(segments.length, 4);
+  const [first, second, flat] = segments;
+  ok(first[3] > first[5], "The tangent stays sloped across consecutive increases");
+  ok(Math.abs((first[5] - first[3]) - (second[1] - first[5])) < 1e-9);
+  deepEqual([flat[1], flat[3]], [50, 50]);
+  let start = 100;
+  for (const [, firstControl, , secondControl, , end] of segments) {
+    ok([firstControl, secondControl].every((value) => value >= Math.min(start, end) && value <= Math.max(start, end)));
+    start = end;
+  }
 });
 
 test("time tracking sums daily study, includes zero days in the moving average, and keeps a historical record", () => {

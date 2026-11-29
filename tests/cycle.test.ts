@@ -89,7 +89,7 @@ test("responsive cycles show every target without overflow or overlapping hitbox
         const oval = ((p.x - width / 2) / layout.rx) ** 2 + ((p.y - layout.height / 2) / layout.ry) ** 2;
         ok(Math.abs(oval - 1) < .001, "Every phase stays on the oval track");
         const detailWidth = Math.min(110, width - 112);
-        ok(a.right + 2 <= width / 2 - detailWidth / 2 || a.left - 2 >= width / 2 + detailWidth / 2 || a.bottom + 2 <= layout.height / 2 - 40 || a.top - 2 >= layout.height / 2 + 40,
+        ok(a.right + 2 <= width / 2 - detailWidth / 2 || a.left - 2 >= width / 2 + detailWidth / 2 || a.bottom + 2 <= layout.height / 2 - 50 || a.top - 2 >= layout.height / 2 + 50,
           "Cycle targets leave the center details unobstructed");
         ok(a.left >= 0 && a.right <= width && a.top >= 0 && a.bottom <= layout.height,
           `Cycle ${sessions} at ${width}px clips target ${index}`);

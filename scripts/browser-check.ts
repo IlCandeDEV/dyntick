@@ -5,7 +5,7 @@ import { chromium, type BrowserContext, type Locator, type Page } from "playwrig
 import { DEFAULT_SESSION_MONTHS, MAX_EXAM_NAME_LENGTH } from "../src/planning.ts";
 import type { Snapshot } from "../src/protocol.ts";
 import type { StudyPage } from "../src/StudyPages.tsx";
-import { DEFAULT_PREFERENCES } from "../src/timer.ts";
+import { DEFAULT_PREFERENCES, FIRST_ACTIVITY_YEAR } from "../src/timer.ts";
 
 const base = process.env.DYNTICK_TEST_URL ?? "http://127.0.0.1:18080";
 const output = ".ci-output/screenshots";
@@ -92,6 +92,65 @@ function countdownSeconds(text: string | null) {
   return minutes * 60 + seconds;
 }
 
+async function holdButtonStyle(button: Locator) {
+  return button.evaluate(async (element) => {
+    const style = getComputedStyle(element);
+    const animation = style.animationName;
+    await Promise.all(element.getAnimations().map((effect) => effect.finished.catch(() => {})));
+    return { animation, background: style.backgroundColor, shadow: style.boxShadow, transform: style.transform };
+  });
+}
+
+async function verifyButtonIconHover(control: Locator, icon?: string) {
+  await control.scrollIntoViewIfNeeded();
+  const before = await control.boundingBox();
+  await control.hover();
+  ok(await control.evaluate(async (element, icon) => {
+    const glyph = element.querySelector(icon ? `[data-icon="${icon}"] .icon-motion` : ".ui-icon .icon-motion")!;
+    const style = getComputedStyle(glyph);
+    await Promise.all(glyph.getAnimations().map(animation => animation.finished.catch(() => {})));
+    const transform = style.transform === "none" ? new DOMMatrixReadOnly() : new DOMMatrixReadOnly(style.transform);
+    const ink = glyph.getBoundingClientRect();
+    const bounds = element.getBoundingClientRect();
+    const svg = glyph.closest("svg")!;
+    const frame = svg.getBoundingClientRect();
+    return transform.f < -.2 && transform.b < -.16 &&
+      ink.left > bounds.left && ink.right < bounds.right && ink.top > bounds.top && ink.bottom < bounds.bottom &&
+      (getComputedStyle(svg).overflow === "visible" ||
+        (ink.left >= frame.left && ink.right <= frame.right && ink.top >= frame.top && ink.bottom <= frame.bottom));
+  }, icon), "The icon lifts and tilts on hover and stays inside its control");
+  deepEqual(await control.boundingBox(), before, "The control's hitbox stays fixed during icon hover");
+}
+
+async function verifyButtonLabelHover(control: Locator) {
+  const mouse = control.page().mouse;
+  const label = control.locator(".button-label:visible, :scope > span > span:not(:has(svg)):visible").first();
+  const settledTransform = () => label.evaluate(async (element) => {
+    await Promise.all(element.getAnimations().map((animation) => animation.finished));
+    const transform = getComputedStyle(element).transform;
+    const matrix = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
+    return [matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f];
+  });
+  await mouse.move(0, 0);
+  const rest = await settledTransform();
+  await control.hover();
+  const hovered = await settledTransform();
+  ok(hovered[5] < rest[5] - .2, "The label stays raised after the hover transition ends");
+  deepEqual(hovered.slice(0, 5), rest.slice(0, 5), "The label lifts straight up");
+  await mouse.move(0, 0);
+  deepEqual(await settledTransform(), rest, "The label returns to the center when the pointer leaves");
+}
+
+async function verifyCenteredFooterLabels(footer: Locator) {
+  ok(await footer.getByRole("button").evaluateAll((buttons) => buttons.length === 2 && buttons.every((button) => {
+    const label = button.querySelector(":scope > span:first-child > span:first-child")?.getBoundingClientRect();
+    const bounds = button.getBoundingClientRect();
+    return label && label.width > 0 &&
+      Math.abs(label.x + label.width / 2 - bounds.x - bounds.width / 2) <= 1 &&
+      Math.abs(label.y + label.height / 2 - bounds.y - bounds.height / 2) <= 1;
+  })), "The two footer labels sit in the center of their buttons");
+}
+
 async function verifyFooterVersion(page: Page) {
   const versions = page.locator(".site-footer-versions");
   const label = await versions.locator(".site-footer-current").textContent();
@@ -116,6 +175,8 @@ async function verifyMobileStudyPages(page: Page) {
 
   for (const width of [320, 390]) {
     await page.setViewportSize({ width, height: width === 320 ? 568 : 844 });
+    const themeButton = await page.locator(".topbar-actions .icon-button").boundingBox();
+    ok(themeButton && themeButton.width === 44 && themeButton.height === 44, "The theme button stays 44×44px on mobile");
     await verifyFooterVersion(page);
     ok(await page.locator(".page-heading").evaluate((heading) => {
       const bounds = (selector: string) => heading.querySelector(selector)!.getBoundingClientRect();
@@ -187,6 +248,26 @@ async function verifyResponsiveCycle() {
           return Math.abs(map.clientWidth - svg.viewBox.baseVal.width) <= 1;
         });
         if (sessions === 1) {
+          ok(await page.locator(".timer-panel").evaluate((panel, viewportWidth) => {
+            const card = panel.getBoundingClientRect();
+            const controls = panel.querySelector(".timer-panel-top")!.getBoundingClientRect();
+            const face = panel.querySelector(".timer-face")!.getBoundingClientRect();
+            const actions = panel.querySelector(".timer-actions")!.getBoundingClientRect();
+            const beforeFace = face.top - controls.bottom;
+            const afterFace = actions.top - face.bottom;
+            return beforeFace > 0 && afterFace > 0 && Math.abs(beforeFace - afterFace) < 1 &&
+              Math.abs((controls.top - card.top) - (card.bottom - actions.bottom)) < 1 &&
+              Math.abs((face.left + face.right) - (card.left + card.right)) < 2 &&
+              Math.abs(face.width - face.height) < 1 &&
+              (viewportWidth < 1440 || face.width >= 380);
+          }, width), `Pomodoro uses balanced spacing and a centered clock at ${width}px`);
+          ok(await page.locator(".timer-panel-top").evaluate((row) => {
+            const bounds = row.getBoundingClientRect();
+            const modes = row.querySelector(".mode-selector")!.getBoundingClientRect();
+            const sound = row.querySelector(".sound-button")!.getBoundingClientRect();
+            return modes.left >= bounds.left && modes.right <= sound.left && sound.right <= bounds.right
+              && Math.abs((sound.top + sound.bottom) / 2 - (modes.top + modes.bottom) / 2) < 1;
+          }), `The sound toggle sits beside the timer modes at ${width}px`);
           ok(await page.locator(".timer-colon").evaluate((colon) => {
             const before = colon.previousElementSibling!.getBoundingClientRect();
             const after = colon.nextElementSibling!.getBoundingClientRect();
@@ -221,7 +302,6 @@ async function verifyResponsiveCycle() {
           }
         }
         if (sessions === 6 && (width === 320 || width === 1440)) {
-          await page.locator(".toast.is-visible").waitFor({ state: "hidden" });
           await page.locator(".cycle-panel").screenshot({ path: `${output}/cycle-${width}-6-sessions.png`, animations: "disabled" });
         }
       }
@@ -233,10 +313,23 @@ async function verifyResponsiveCycle() {
     equal(await node.evaluate((element) => getComputedStyle(element).boxShadow), "none", "The transparent hitbox must not acquire a rectangular shadow");
     equal(await node.evaluate((element) => getComputedStyle(element).backgroundColor), "rgba(0, 0, 0, 0)");
     await page.locator(".cycle-panel").screenshot({ path: `${output}/cycle-hover.png`, animations: "disabled" });
-    const reset = page.locator(".reset-action");
-    const resetBefore = await reset.boundingBox();
-    await reset.hover();
-    deepEqual(await reset.boundingBox(), resetBefore, "Action buttons keep a stable hitbox on hover");
+    await verifyButtonIconHover(page.locator(".primary-action"));
+    await verifyButtonIconHover(page.locator(".reset-action"));
+    const soundButton = page.locator(".sound-button");
+    await page.mouse.move(0, 0);
+    ok(await soundButton.evaluate(async (button) => {
+      const reset = document.querySelector(".reset-action")!;
+      await Promise.all([button, reset].flatMap((control) =>
+        control.getAnimations().map((animation) => animation.finished.catch(() => {}))));
+      const { width, height } = button.getBoundingClientRect();
+      const sound = getComputedStyle(button);
+      const secondary = getComputedStyle(reset);
+      return width === 44 && height === 44 &&
+        ["background-color", "border-top-color", "border-radius", "box-shadow"].every((property) =>
+          sound.getPropertyValue(property) === secondary.getPropertyValue(property));
+    }), "The sound toggle matches the secondary icon buttons");
+    await verifyButtonIconHover(soundButton);
+    await verifyButtonIconHover(node);
 
     const verifyThemeControlColors = async () => {
       await page.mouse.move(0, 0);
@@ -249,13 +342,17 @@ async function verifyResponsiveCycle() {
       });
     };
     await verifyThemeControlColors();
+    await verifyButtonIconHover(page.locator(".topbar-actions .icon-button"));
+    await verifyButtonIconHover(page.locator(".language-picker .select-trigger"), "globe");
+    await verifyButtonLabelHover(page.locator(".language-picker .select-trigger"));
     const language = page.getByTestId("language-selector");
     const trigger = await page.locator(".language-picker .select-trigger").boundingBox();
     const button = await language.boundingBox();
     ok(trigger && button && Math.abs(button.x - trigger.x) <= 2 && Math.abs(button.y - trigger.y) <= 2 && Math.abs(button.width - trigger.width) <= 2 && Math.abs(button.height - trigger.height) <= 2,
       "The language button must cover the complete visible control");
     const themeButton = await page.locator(".topbar-actions .icon-button").boundingBox();
-    ok(themeButton && Math.abs(themeButton.height - trigger.height) <= 1, "The theme and language buttons have the same height");
+    ok(themeButton && themeButton.width === 44 && themeButton.height === 44 && Math.abs(themeButton.height - trigger.height) <= 1,
+      "The theme button is 44×44px and matches the language control height");
     await page.mouse.click(trigger.x + 12, trigger.y + trigger.height / 2);
     await page.getByRole("listbox").waitFor();
     equal(await language.evaluate((element) => getComputedStyle(element).boxShadow), "none");
@@ -271,22 +368,10 @@ async function verifyResponsiveCycle() {
     equal(await page.getByTestId("countdown").getAttribute("aria-label"), "25:00");
     await page.getByTestId("cycle-detail").getByText("Long break", { exact: true }).waitFor();
     for (const tab of await page.locator(".main-nav button").all()) {
-      const before = await tab.boundingBox();
-      await tab.hover();
-      await tab.evaluate(async (element) => {
-        await Promise.all(element.getAnimations({ subtree: true }).map(animation => animation.finished.catch(() => {})));
-      });
-      deepEqual(await tab.boundingBox(), before, "Top navigation hitboxes stay fixed during icon hover");
-      const iconFits = await tab.evaluate(element => {
-        const bounds = element.getBoundingClientRect();
-        const svg = element.querySelector<SVGSVGElement>("svg")!;
-        const ink = element.querySelector<SVGGElement>(".icon-motion")!.getBoundingClientRect();
-        const box = svg.getBoundingClientRect();
-        return ink.left - 1 >= bounds.left && ink.right + 1 <= bounds.right && ink.top - 1 >= bounds.top && ink.bottom + 1 <= bounds.bottom
-          && (getComputedStyle(svg).overflow === "visible" || (ink.left >= box.left && ink.right <= box.right && ink.top >= box.top && ink.bottom <= box.bottom));
-      });
-      ok(iconFits, "Navigation icons must remain fully visible during hover");
+      await verifyButtonIconHover(tab);
+      await verifyButtonLabelHover(tab);
     }
+    await verifyButtonLabelHover(page.getByRole("button", { name: "Start focusing", exact: true }));
     await page.locator(".topbar").screenshot({ path: `${output}/navigation-hover.png`, animations: "disabled" });
     await page.getByRole("button", { name: "Switch to dark theme", exact: true }).click();
     await ready(page);
@@ -314,6 +399,10 @@ async function verifyResponsiveCycle() {
     await page.getByRole("button", { name: "Switch to light theme", exact: true }).click();
     await ready(page);
     await page.emulateMedia({ reducedMotion: "reduce" });
+    const planningTab = page.locator("#tab-planning");
+    await planningTab.hover();
+    equal(await planningTab.locator(".icon-motion").evaluate((icon) => getComputedStyle(icon).transform), "none");
+    equal(await planningTab.locator(".button-label").evaluate((label) => getComputedStyle(label).transform), "none");
     await node.hover();
     equal(await node.locator(".cycle-node-face").evaluate((element) => getComputedStyle(element).transform), "none");
     await showStudyPage(page, "activity");
@@ -378,7 +467,10 @@ try {
   await ready(page);
   await page.evaluate(() => document.fonts.ready);
   equal(await page.getByTestId("countdown").textContent(), "25:00");
-  equal(await page.getByRole("link", { name: "GitHub", exact: true }).getAttribute("href"), "https://github.com/IlCandeDEV/dyntick");
+  const footerLinks = page.locator(".site-footer").getByRole("link");
+  deepEqual(await footerLinks.evaluateAll((links) => links.map((link) => link.getAttribute("href"))),
+    ["https://ko-fi.com/ilcandedev", "https://github.com/IlCandeDEV/dyntick"], "Ko-fi appears immediately before GitHub in the footer");
+  await page.getByRole("link", { name: "Support the project", exact: true }).waitFor();
   await page.locator(".site-footer-versions").getByText("v2.8.0", { exact: true }).waitFor();
   await verifyFooterVersion(page);
   await verifyResponsiveCycle();
@@ -403,6 +495,14 @@ try {
   await action({ type: "preferences", patch: { focusMinutes: 1 } });
   await ready(page);
   equal(await page.getByTestId("countdown").textContent(), "01:00");
+  const timerFace = page.locator(".timer-face");
+  equal(await timerFace.locator(".timer-content").textContent(), "01:00");
+  ok(await timerFace.evaluate((face) => {
+    const dial = face.getBoundingClientRect();
+    const digits = face.querySelector(".timer-digits")!.getBoundingClientRect();
+    return Math.abs(digits.x + digits.width / 2 - dial.x - dial.width / 2) <= 1 &&
+      Math.abs(digits.y + digits.height / 2 - dial.y - dial.height / 2) <= 1;
+  }), "The countdown is centered on both axes of the dial");
   await startClock.click();
   await pauseClock.waitFor();
   const motion = await page.locator(".timer-dial").evaluate(async (dial) => {
@@ -433,10 +533,27 @@ try {
   await pauseClock.click();
   await page.getByRole("button", { name: "Resume", exact: true }).waitFor();
   await ready(page);
+  const timerStatus = page.locator(".timer-panel").getByRole("status");
+  equal(await timerStatus.textContent(), "Timer paused");
+  ok(await timerStatus.evaluate((status) => status.classList.contains("sr-only")), "Timer state is announced without a visible tag");
   const pausedMarker = await page.locator(".dial-marker").getAttribute("transform");
   await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   equal(await page.locator(".dial-marker").getAttribute("transform"), pausedMarker, "Pausing freezes the running marker");
-  await action({ type: "reset" });
+  const resetTimer = page.getByRole("button", { name: "Hold to reset timer", exact: true });
+  await page.mouse.move(0, 0);
+  const resetResting = await holdButtonStyle(resetTimer);
+  await resetTimer.click();
+  equal((await snapshot()).timer.status, "paused", "A short click does not reset a paused timer");
+  await resetTimer.hover();
+  const resetHovered = await holdButtonStyle(resetTimer);
+  await page.mouse.down();
+  await startClock.waitFor();
+  await ready(page);
+  const hoveringReset = await resetTimer.evaluate((button) => button.matches(":hover:not(:active)"));
+  deepEqual(await holdButtonStyle(resetTimer), hoveringReset ? resetHovered : resetResting,
+    "The reset button loses its pressed styling before pointer release");
+  await page.mouse.up();
+  equal((await snapshot()).timer.status, "idle");
   await action({ type: "preferences", patch: { focusMinutes: 25 } });
   await ready(page);
   await startClock.click();
@@ -458,16 +575,34 @@ try {
   const shortcuts = page.getByTestId("keyboard-tips");
   await shortcuts.getByText("Start / pause the Clock", { exact: true }).waitFor();
   await shortcuts.getByText("Reset the Clock", { exact: true }).waitFor();
+  await shortcuts.locator('.study-card-note svg[data-icon="info"]').waitFor();
   ok(await page.getByTestId("settings-page").evaluate((settings) => {
     const card = settings.querySelector(".settings-surface");
     const form = card?.querySelector("form");
     return card?.nextElementSibling === settings.querySelector(".keyboard-tips") &&
       form?.lastElementChild?.classList.contains("settings-footer") === true;
   }), "Settings end with the preference actions and the shortcuts sit outside the settings card");
+  ok(await page.locator(".settings-surface").evaluate((card) => {
+    const settings = card.getBoundingClientRect();
+    const topbar = document.querySelector(".topbar")!.getBoundingClientRect();
+    return settings.width === 1136 && Math.abs(settings.left - topbar.left) < 1;
+  }), "Settings use the shared 1136px desktop width");
   deepEqual(await page.locator(".settings-category > h3").allTextContents(), ["General", "Pomodoro", "Activity", "Planning"]);
+  await page.locator('.settings-fieldset .study-card-note svg[data-icon="info"]').waitFor();
   await page.getByRole("region", { name: "General", exact: true }).getByRole("combobox", { name: "Appearance" }).waitFor();
   await page.getByRole("region", { name: "Pomodoro", exact: true }).locator('input[name="focusMinutes"]').waitFor();
   await page.getByRole("region", { name: "Planning", exact: true }).getByRole("combobox", { name: "Credit system" }).waitFor();
+  await page.getByRole("region", { name: "Planning", exact: true }).locator('.select-trigger svg[data-icon="graduation-cap"]').waitFor();
+  const planningSettings = page.getByRole("region", { name: "Planning", exact: true });
+  await planningSettings.getByRole("combobox", { name: "Default planning year", exact: true })
+    .filter({ hasText: "Current academic year" }).waitFor();
+  ok(await planningSettings.locator(".settings-select-row").evaluate((row) => {
+    const [year, credits] = [...row.querySelectorAll('[role="combobox"]')].map((control) => control.getBoundingClientRect());
+    return year.right <= credits.left && Math.abs(year.top - credits.top) < 1;
+  }), "Default planning year appears before Credit system on the same row");
+  await verifyCenteredFooterLabels(page.locator(".settings-footer"));
+  await verifyButtonLabelHover(page.getByRole("button", { name: "Hold to restore defaults", exact: true }));
+  await verifyButtonLabelHover(page.getByRole("button", { name: "Save preferences", exact: true }));
   await chooseOption(page, "Appearance", "Dark");
   equal((await snapshot()).preferences.theme, "light", "The appearance dropdown saves with the rest of Settings");
   await page.locator('input[name="focusMinutes"]').fill("29");
@@ -630,28 +765,145 @@ try {
       entries[id] = { id, completedAt: completedAt + index * 30 * 60_000, minutes: 25 };
     }
   }
-  const previousYear = today.getFullYear() - 1;
-  const olderDate = `${previousYear}-01-15`;
-  const fullHistoryDate = `${previousYear}-01-18`;
+  for (let offset = 200; offset <= 204; offset++) {
+    const id = `browser-streak-milestone-${offset}`;
+    const completedAt = new Date(today.getFullYear(), today.getMonth(), today.getDate() - offset, 12).getTime();
+    entries[id] = { id, completedAt, minutes: 1 };
+  }
+  const recordYear = Math.max(FIRST_ACTIVITY_YEAR, today.getFullYear() - 1);
+  const olderDate = `${recordYear}-01-15`;
+  const fullHistoryDate = `${recordYear}-01-18`;
   for (let index = 0; index < 2; index++) {
     const id = `browser-previous-year-${index}`;
-    entries[id] = { id, completedAt: new Date(previousYear, 0, 15, 12, index * 30).getTime(), minutes: index === 0 ? 5 : 45 };
+    entries[id] = { id, completedAt: new Date(recordYear, 0, 15, 12, index * 30).getTime(), minutes: index === 0 ? 5 : 45 };
     const recordId = `browser-record-${index}`;
-    entries[recordId] = { id: recordId, completedAt: new Date(previousYear, 0, 20, 12, index * 30).getTime(), minutes: 180 };
+    entries[recordId] = { id: recordId, completedAt: new Date(recordYear, 0, 20, 12, index * 30).getTime(), minutes: 180 };
   }
   for (let index = 0; index < 12; index++) {
     const id = `browser-history-day-${index}`;
-    entries[id] = { id, completedAt: new Date(previousYear, 0, 18, 8, index * 20).getTime(), minutes: 20 };
+    entries[id] = { id, completedAt: new Date(recordYear, 0, 18, 8, index * 20).getTime(), minutes: 20 };
   }
   const populated = await post("/api/import", { requestId: crypto.randomUUID(), activity: { version: 1, entries } });
   equal(populated.preferences.longBreakInterval, 4);
   await showStudyPage(page, "pomodoro");
   await page.getByTestId("today-cycle-count").filter({ hasText: /^2$/ }).waitFor();
-  await showStudyPage(page, "activity");
+  const todayStreak = page.getByRole("link", { name: "View streak", exact: true });
+  equal(await todayStreak.getAttribute("data-earned"), "true");
+  equal(await todayStreak.locator('svg[data-icon="flame"]').getAttribute("fill"), "none", "The earned badge keeps the flame outlined");
+  await todayStreak.locator('svg[data-icon="check"]').waitFor();
+  ok(await todayStreak.evaluate((badge) => {
+    const bounds = badge.getBoundingClientRect();
+    const check = badge.querySelector(".today-streak-check")!.getBoundingClientRect();
+    return Math.abs(check.left - bounds.left) < 1 && Math.abs(check.bottom - bounds.bottom - 4) < 1
+      && check.right < (bounds.left + bounds.right) / 2;
+  }), "The streak check overlays the lower-left of the circle");
+  await verifyButtonIconHover(todayStreak, "flame");
+  ok(await todayStreak.evaluate((badge) => getComputedStyle(badge).backgroundColor !== "rgba(0, 0, 0, 0)"),
+    "A completed focus session fills the circle");
+  const todayCardWidth = await page.locator(".today-panel").evaluate(card => card.getBoundingClientRect().width);
+  await todayStreak.click();
+  await page.waitForFunction(() => location.hash === "#streak" && document.activeElement?.id === "streak");
+  equal(await page.locator("#tab-activity").getAttribute("aria-selected"), "true");
   equal(await page.locator('.activity-year .select-trigger svg[data-icon="calendar"]').count(), 1);
   await page.getByRole("heading", { name: "Study activity", exact: true }).waitFor();
   equal(await page.getByText("Small sessions. Steady progress.", { exact: true }).count(), 0);
+  const streakCard = page.getByRole("region", { name: "Streak", exact: true });
+  const statsCard = page.getByRole("region", { name: "Stats", exact: true });
+  await statsCard.getByText("Focus this month", { exact: true }).waitFor();
+  const studyDays = statsCard.getByText("Study days this month", { exact: true }).locator("..");
+  await studyDays.getByText(/% vs\. the same days last month|No study days in the same period last month/).waitFor();
+  const streakDates = statsCard.getByText("Longest streak", { exact: true }).locator("..").locator("time");
+  await streakDates.nth(1).waitFor();
+  ok(await streakDates.evaluateAll(dates => dates.every(date => {
+    const [year, month, day] = date.getAttribute("datetime")!.split("-");
+    return date.textContent === `${day}/${month}/${year}`;
+  })), "The longest streak uses the default European date format");
+  ok(await statsCard.evaluate((card, todayWidth) => {
+    const streak = document.getElementById("streak");
+    if (card.nextElementSibling !== streak || !streak) return false;
+    const statsBounds = card.getBoundingClientRect();
+    const streakBounds = streak.getBoundingClientRect();
+    return statsBounds.top === streakBounds.top && statsBounds.right <= streakBounds.left &&
+      Math.abs(streakBounds.width - todayWidth) < 1;
+  }, todayCardWidth), "Stats and Streak share a row, and Streak matches the Today card width");
+  const streakCount = streakCard.locator(".streak-count");
+  await streakCard.getByText("Nice work! Today counts toward your streak.", { exact: true }).waitFor();
+  await streakCard.locator('.activity-card-note svg[data-icon="info"]').waitFor();
+  await streakCount.filter({ hasText: /^[1-9]\d* days?$/ }).waitFor();
+  const currentStreak = await streakCount.textContent();
+  const progress = streakCard.getByRole("progressbar", { name: "Next milestone", exact: true });
+  equal(await progress.getAttribute("max"), "7");
+  equal(await progress.getAttribute("value"), currentStreak?.split(" ")[0]);
+  const milestonesButton = streakCard.getByRole("button", { name: "Streak milestones", exact: true });
+  const milestonesBounds = await milestonesButton.boundingBox();
+  ok(milestonesBounds && milestonesBounds.width === 44 && milestonesBounds.height === 44, "The milestones button is 44×44px");
+  await verifyButtonIconHover(milestonesButton, "trophy");
+  await milestonesButton.press("Enter");
+  const milestonesDialog = page.getByRole("dialog", { name: "Streak milestones", exact: true });
+  await milestonesDialog.waitFor();
+  const milestoneItems = milestonesDialog.getByRole("listitem");
+  const medals = milestoneItems.getByRole("button");
+  deepEqual(await medals.evaluateAll(buttons => buttons.map(button => button.getAttribute("aria-label"))),
+    ["5 days · Earned", ...[7, 14, 30, 60, 180, 360].map(days => `${days} days · Locked`)]);
+  const medalIcons = await medals.locator("svg").evaluateAll(icons => icons.map(icon => icon.getAttribute("data-icon")));
+  deepEqual(medalIcons, ["seed", "germinating-seed", "sprout", "leafy-plant", "flower-bud", "flower", "radiant-bloom"]);
+  deepEqual(await medals.evaluateAll(buttons => {
+    const rows = new Map<number, number>();
+    const bounds = buttons.map(button => button.getBoundingClientRect());
+    for (const { top: y } of bounds) {
+      const top = Math.round(y);
+      rows.set(top, (rows.get(top) ?? 0) + 1);
+    }
+    return {
+      rows: [...rows.values()],
+      turnsBack: bounds[0].left < bounds[1].left && bounds[1].left < bounds[2].left &&
+        bounds[2].left === bounds[3].left && bounds[3].left > bounds[4].left && bounds[4].left > bounds[5].left,
+      centeredFinish: bounds[6].left === bounds[1].left,
+    };
+  }), { rows: [3, 3, 1], turnsBack: true, centeredFinish: true }, "The medal path turns back on the second row and ends at the center");
+  equal(await milestoneItems.nth(1).getAttribute("data-next"), "true", "The next milestone is highlighted");
+  equal(await milestoneItems.locator('svg[data-icon="lock"]').count(), 6);
+  equal(await milestoneItems.first().locator('svg[data-icon="lock"]').count(), 0);
+  const captions = milestonesDialog.locator(".streak-milestone-caption");
+  await page.mouse.move(0, 0);
+  equal(await captions.filter({ visible: true }).count(), 0);
+  await medals.first().focus();
+  await captions.filter({ hasText: "5 days · Earned", visible: true }).waitFor();
+  await medals.nth(1).hover();
+  await captions.filter({ hasText: "7 days · Locked", visible: true }).waitFor();
+  equal(await captions.filter({ visible: true }).count(), 1);
+  await medals.last().hover();
+  ok(await medals.last().evaluate(async (medal) => {
+    const circle = medal.querySelector(".streak-milestone-glyph")!;
+    const icon = circle.querySelector(".icon-motion")!;
+    await Promise.all(icon.getAnimations().map(animation => animation.finished.catch(() => {})));
+    const bounds = circle.getBoundingClientRect();
+    const ink = icon.getBoundingClientRect();
+    const x = bounds.left + bounds.width / 2;
+    const y = bounds.top + bounds.height / 2;
+    const dx = Math.max(Math.abs(ink.left - x), Math.abs(ink.right - x));
+    const dy = Math.max(Math.abs(ink.top - y), Math.abs(ink.bottom - y));
+    return getComputedStyle(icon).transform !== "none" && getComputedStyle(circle).overflow === "hidden" &&
+      Math.hypot(dx, dy) < bounds.width / 2;
+  }), "The animated bloom stays within the circular medal");
+  await milestonesDialog.locator(".exam-editor-actions").getByRole("button", { name: "Close", exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await milestonesDialog.waitFor({ state: "hidden" });
+  ok(await milestonesButton.evaluate(button => button === document.activeElement), "Closing milestones returns keyboard focus to the button");
   await verifyActivityCalendar(page, 2);
+  const legend = page.locator(".activity-legend");
+  const legendSummary = legend.locator("summary");
+  const legendRanges = legend.getByRole("list");
+  await legendSummary.click();
+  await legendRanges.waitFor();
+  deepEqual(await legendRanges.getByRole("listitem").allTextContents(), ["0 min", "1–24 min", "25–49 min", "50–99 min", "100+ min"]);
+  ok(await legendRanges.getByRole("listitem").evaluateAll((items) => {
+    const bounds = items.map((item) => item.getBoundingClientRect());
+    return bounds.every((range, index) => Math.abs(range.top - bounds[0].top) < 1 &&
+      (index === 0 || bounds[index - 1].right <= range.left));
+  }), "The minute ranges are arranged in one horizontal row on desktop");
+  await legendSummary.press("Enter");
+  await legendRanges.waitFor({ state: "hidden" });
   const timeTracking = page.getByRole("region", { name: "Time tracking", exact: true });
   equal(await timeTracking.locator(".time-tracking-selection").count(), 0);
   const expectedTracking = await page.evaluate((activity) => {
@@ -666,12 +918,24 @@ try {
   const todayTracking = timeTracking.locator(`[data-tracking-day="${expectedTracking.day}"][data-minutes="${expectedTracking.minutes}"]`);
   await todayTracking.waitFor();
   const verifyTrackingColors = async () => {
+    equal(await timeTracking.locator(".time-tracking-lines path").count(), 2, "The average has a single outline");
     ok(await todayTracking.locator(".time-tracking-bar").evaluate((bar) => {
       const primaryButton = document.querySelector(".timer-actions .primary-action")!;
       const legend = bar.closest(".time-tracking-card")!.querySelector(".time-tracking-key-bars")!;
       const fill = getComputedStyle(primaryButton).backgroundColor;
       return getComputedStyle(bar).backgroundColor === fill && getComputedStyle(legend).backgroundColor === fill;
     }), "The histogram bars and legend use the primary button fill");
+    ok(await timeTracking.evaluate((card) => {
+      const curve = card.querySelector(".time-tracking-average")!;
+      const outline = card.querySelector(".time-tracking-average-outline")!;
+      const average = getComputedStyle(curve);
+      const outlineStyle = getComputedStyle(outline);
+      const plot = getComputedStyle(card.querySelector(".time-tracking-plot")!).backgroundColor;
+      const averageKey = getComputedStyle(card.querySelector(".time-tracking-key-average")!).backgroundColor;
+      const bars = getComputedStyle(card.querySelector(".time-tracking-key-bars")!).backgroundColor;
+      return average.stroke === averageKey && average.stroke !== bars && average.strokeWidth === "1.8px" &&
+        curve.getAttribute("d") === outline.getAttribute("d") && outlineStyle.stroke === plot && outlineStyle.strokeWidth === "3.3px";
+    }), "The average and its legend use the palette, with a thin plot-colored outline along the curve");
   };
   await verifyTrackingColors();
   equal(await trackedDays.count(), expectedTracking.day, "Future days may appear on the axis but never have tracked totals");
@@ -688,28 +952,35 @@ try {
   const nextActivityYear = String(Number(expectedTracking.month.slice(0, 4)) + 1);
   const activityCalendar = page.getByTestId("activity-calendar");
   await chooseOption(page, "Activity year", nextActivityYear);
+  equal(await streakCount.textContent(), currentStreak, "The current streak is independent of the selected year");
   equal(await activityCalendar.locator(".calendar-month").count(), 12);
   equal(await activityCalendar.locator("button.activity-cell").count(), 0, "The next year only shows future days");
   equal(await timeTracking.getAttribute("data-month"), `${nextActivityYear}-01`);
   await chooseOption(page, "Tracking month", "February", timeTracking);
   equal(await timeTracking.getAttribute("data-month"), `${nextActivityYear}-02`);
   equal(await trackedDays.count(), 0);
-  await chooseOption(page, "Activity year", String(previousYear));
-  equal(await timeTracking.getAttribute("data-month"), `${previousYear}-01`);
+  await chooseOption(page, "Activity year", String(recordYear));
+  if (recordYear === today.getFullYear() && today.getMonth() !== 0) {
+    await chooseOption(page, "Tracking month", "January", timeTracking);
+  }
+  await statsCard.getByText(`Best day in ${recordYear}`, { exact: true }).waitFor();
+  await statsCard.locator(`time[datetime="${recordYear}-01-20"]`).waitFor();
+  equal(await timeTracking.getAttribute("data-month"), `${recordYear}-01`);
   equal(await trackedDays.count(), 31);
   await timeTracking.locator('[data-tracking-day="15"][data-minutes="50"]').waitFor();
   await chooseOption(page, "Tracking month", "February", timeTracking);
-  equal(await timeTracking.getAttribute("data-month"), `${previousYear}-02`);
-  equal(await trackedDays.count(), new Date(previousYear, 2, 0).getDate());
+  equal(await timeTracking.getAttribute("data-month"), `${recordYear}-02`);
+  equal(await trackedDays.count(), new Date(recordYear, 2, 0).getDate());
   const calendarMonths = page.getByTestId("activity-calendar").locator(".calendar-month");
   equal(await calendarMonths.count(), 12);
-  equal(await calendarMonths.nth(0).locator(`[data-day="${previousYear}-01-31"]`).count(), 1);
-  equal(await calendarMonths.nth(1).locator(`[data-day="${previousYear}-02-01"]`).count(), 1);
-  await calendarMonths.nth(0).locator(`[data-day="${previousYear}-01-31"]`).focus();
+  equal(await calendarMonths.nth(0).locator(`[data-day="${recordYear}-01-31"]`).count(), 1);
+  equal(await calendarMonths.nth(1).locator(`[data-day="${recordYear}-02-01"]`).count(), 1);
+  await calendarMonths.nth(0).locator(`[data-day="${recordYear}-01-31"]`).focus();
   await page.keyboard.press("ArrowDown");
-  equal(await calendarMonths.nth(1).locator(`[data-day="${previousYear}-02-01"]`).getAttribute("aria-pressed"), "true");
+  equal(await calendarMonths.nth(1).locator(`[data-day="${recordYear}-02-01"]`).getAttribute("aria-pressed"), "true");
   const olderDay = page.locator(`[data-day="${olderDate}"]`);
   await page.waitForFunction(key => document.querySelector(`[data-day="${key}"]`)?.getAttribute("data-count") === "2", olderDate);
+  equal(await olderDay.getAttribute("data-level"), "3", "Fifty focus minutes use the 50–99 minute color range");
   await olderDay.click();
   ok(await olderDay.evaluate((cell) => {
     const style = getComputedStyle(cell);
@@ -719,6 +990,7 @@ try {
       style.backgroundClip === "border-box" && Number.parseFloat(style.outlineOffset) <= -Number.parseFloat(style.outlineWidth);
   }), "Filled and empty cells share the same footprint, including the selection outline");
   const dayDetails = page.getByTestId("activity-day-details");
+  equal(await dayDetails.evaluate((details) => getComputedStyle(details).borderTopWidth), "0px");
   await dayDetails.locator(".day-summary p").filter({ hasText: /2 sessions.*50 min/ }).waitFor();
   ok(await dayDetails.evaluate((details) => {
     const history = details.querySelector(".day-records")!.getBoundingClientRect();
@@ -747,17 +1019,21 @@ try {
   }
   await olderDay.focus();
   await page.keyboard.press("ArrowDown");
-  equal(await page.locator(`[data-day="${previousYear}-01-16"]`).getAttribute("aria-pressed"), "true");
+  equal(await page.locator(`[data-day="${recordYear}-01-16"]`).getAttribute("aria-pressed"), "true");
   await dayDetails.getByText("No focus sessions completed on this day.", { exact: true }).waitFor();
   equal(await daySessions.count(), 0);
   await page.keyboard.press("ArrowUp");
   equal(await olderDay.getAttribute("aria-pressed"), "true");
   await page.keyboard.press("ArrowRight");
   equal(await page.locator("#tab-activity").getAttribute("aria-selected"), "true", "Calendar arrows must not change pages");
-  equal(await page.locator(`[data-day="${previousYear}-01-22"]`).getAttribute("aria-pressed"), "true");
+  equal(await page.locator(`[data-day="${recordYear}-01-22"]`).getAttribute("aria-pressed"), "true");
   await page.keyboard.press("ArrowLeft");
   await page.screenshot({ path: `${output}/history-previous-year.png`, fullPage: true, animations: "disabled" });
   await chooseOption(page, "Activity year", String(today.getFullYear()));
+  if (recordYear === today.getFullYear() && today.getMonth() !== 1) {
+    const currentMonthName = new Intl.DateTimeFormat("en-US", { month: "long" }).format(today);
+    await chooseOption(page, "Tracking month", currentMonthName, timeTracking);
+  }
   equal(await timeTracking.getAttribute("data-month"), expectedTracking.month);
   await page.screenshot({ path: `${output}/history-desktop-light.png`, fullPage: true, animations: "disabled" });
   await page.getByRole("button", { name: "Switch to dark theme", exact: true }).click();
@@ -776,7 +1052,7 @@ try {
   await page.screenshot({ path: `${output}/history-desktop-dark.png`, fullPage: true, animations: "disabled" });
   await showStudyPage(second, "activity");
   await second.getByRole("heading", { name: "Study activity", exact: true }).waitFor();
-  await chooseOption(second, "Activity year", String(previousYear));
+  await chooseOption(second, "Activity year", String(recordYear));
   await second.waitForFunction(key => document.querySelector(`[data-day="${key}"]`)?.getAttribute("data-count") === "2", olderDate);
   await second.locator(`[data-day="${olderDate}"]`).click();
   const mobileDayDetails = second.getByTestId("activity-day-details");
@@ -812,8 +1088,11 @@ try {
   // Move an exam with a desktop drag, then assign it on the narrow second device.
   await showStudyPage(page, "planning");
   await page.getByRole("heading", { name: "Exam Session", exact: true }).waitFor();
+  await page.locator('.planning-intro .study-card-note svg[data-icon="info"]').waitFor();
   equal(await page.locator('.planning-year .select-trigger svg[data-icon="calendar"]').count(), 1);
   equal(await page.getByRole("region", { name: "Unscheduled", exact: true }).locator('svg[data-icon="calendar-pending"]').count(), 1);
+  deepEqual(await page.locator(".exam-extra-zones .exam-zone").evaluateAll((zones) =>
+    zones.map((zone) => getComputedStyle(zone).borderTopWidth)), ["0px", "0px"]);
   ok(await page.locator(".planning-header").evaluate((header) => {
     const intro = header.querySelector(".planning-intro")!.getBoundingClientRect();
     const controls = header.querySelector(".planning-controls")!.getBoundingClientRect();
@@ -823,19 +1102,87 @@ try {
   const yearPicker = page.getByRole("combobox", { name: "Academic year", exact: true });
   const currentAcademicYear = (await yearPicker.textContent())?.trim() ?? "";
   const planningYear = Number(currentAcademicYear.split("–")[0]);
-  ok(planningYear > 2000);
+  ok(planningYear >= 2026);
+  const workloadCard = page.getByRole("region", { name: "Session workload", exact: true });
+  const workloads = workloadCard.locator(".exam-workloads");
+  deepEqual(await workloads.locator("strong").allTextContents(), ["0 CFU", "0 CFU", "0 CFU"]);
+  const noCreditsTags = workloads.locator('.exam-workload-status[data-workload="none"]');
+  deepEqual(await noCreditsTags.allTextContents(), ["No credits", "No credits", "No credits"]);
+  ok(await noCreditsTags.first().evaluate((tag) => {
+    const style = getComputedStyle(tag);
+    return Number.parseFloat(style.paddingInlineStart) > 0 && style.backgroundColor !== "rgba(0, 0, 0, 0)";
+  }), "No credits uses the same padded tag style as the other workload levels");
+  const workloadLegendToggle = workloadCard.getByRole("button", { name: "Credit ranges", exact: true });
+  const workloadRanges = workloadCard.locator(".workload-legend-panel li > span:last-child");
+  await workloadLegendToggle.click();
+  await workloadRanges.first().waitFor();
+  ok(await workloadCard.locator(".workload-footer").evaluate((footer) => {
+    const note = footer.querySelector(".study-card-note")!.getBoundingClientRect();
+    const toggle = footer.querySelector("button")!.getBoundingClientRect();
+    const panel = footer.querySelector(".workload-legend-panel")!;
+    const bounds = panel.getBoundingClientRect();
+    const ranges = [...panel.querySelectorAll("li")].map((range) => range.getBoundingClientRect());
+    return Math.abs(note.top - toggle.top) < 1 && note.right <= toggle.left && bounds.top >= toggle.bottom &&
+      Math.abs(bounds.width - footer.getBoundingClientRect().width) < 1 && panel.scrollWidth === panel.clientWidth &&
+      ranges.length === 4 && ranges.every((range) => Math.abs(range.top - ranges[0].top) < 1);
+  }), "All four credit ranges fit in one full-width row beneath the note and toggle");
+  deepEqual(await workloadRanges.allTextContents(), ["0 CFU", "1–15 CFU", "16–24 CFU", "25+ CFU"]);
+  await workloadLegendToggle.press("Enter");
+  await workloadRanges.first().waitFor({ state: "hidden" });
+  const nextExamCard = page.getByRole("region", { name: "Upcoming exam", exact: true });
+  await nextExamCard.getByText("No upcoming exam dates", { exact: true }).waitFor();
+  ok(await workloadCard.evaluate((card) => {
+    const next = document.querySelector("[aria-labelledby='upcoming-exam-title']")!.getBoundingClientRect();
+    const examSession = document.querySelector(".planning-page")!.getBoundingClientRect();
+    const workload = card.getBoundingClientRect();
+    return workload.top >= examSession.bottom && Math.abs(workload.top - next.top) < 1 && workload.right < next.left;
+  }), "The Planning summary cards share a row below Exam Session");
+  const upcomingDate = await page.evaluate((serverNow) => {
+    const date = new Date(serverNow);
+    date.setDate(date.getDate() + 2);
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  }, (await snapshot()).serverNow);
+  await action({ type: "exam.create", exam: {
+    id: "browser-upcoming-exam", name: "Upcoming exam", academicYear: 2025, session: "summer", credits: 8, examDate: upcomingDate,
+  } });
+  await nextExamCard.getByText("2 days", { exact: true }).waitFor();
+  await nextExamCard.locator(`time[datetime="${upcomingDate}"]`).waitFor();
+  await nextExamCard.getByText("Summer session", { exact: true }).waitFor();
+  await nextExamCard.getByText("8 CFU", { exact: true }).waitFor();
+  equal(await nextExamCard.locator(".next-exam-meta").evaluate((meta) => getComputedStyle(meta).borderTopWidth), "0px");
+  await action({ type: "exam.update", id: "browser-upcoming-exam", patch: { session: null } });
+  await nextExamCard.getByText("Unscheduled", { exact: true }).waitFor();
+  await yearPicker.click();
+  const academicYearMenu = page.getByRole("listbox");
+  await academicYearMenu.waitFor();
+  ok(await academicYearMenu.getByRole("option").evaluateAll(options => options.length > 0 &&
+    options.every(option => Number(option.textContent?.trim().split("–")[0]) >= 2026)), "Planning offers years from launch onward");
+  await page.keyboard.press("Escape");
+  await academicYearMenu.waitFor({ state: "hidden" });
+  await action({ type: "exam.update", id: "browser-upcoming-exam", patch: { completed: true } });
+  await nextExamCard.getByText("No upcoming exam dates", { exact: true }).waitFor();
+  await action({ type: "exam.delete", id: "browser-upcoming-exam" });
   const examName = "Operating Systems, Concurrent Programming and Cloud Distributed Systems Security";
   equal(examName.length, MAX_EXAM_NAME_LENGTH);
   await page.getByRole("button", { name: "Add exam", exact: true }).click();
   const editor = page.getByRole("dialog");
+  await editor.locator('.exam-editor-header svg[data-icon="plus"]').waitFor();
+  await verifyCenteredFooterLabels(editor.locator(".exam-editor-actions"));
+  equal(await editor.getByRole("switch", { name: "Mark exam as completed", exact: true }).isChecked(), false);
   const nameField = editor.getByLabel("Exam name");
   equal(await nameField.getAttribute("maxlength"), String(MAX_EXAM_NAME_LENGTH));
   await nameField.fill(examName);
   const creditsField = editor.getByRole("spinbutton", { name: "Credits (CFU)", exact: true });
   const addExam = editor.getByRole("button", { name: "Add exam", exact: true });
+  await verifyButtonLabelHover(editor.getByRole("button", { name: "Cancel", exact: true }));
+  await verifyButtonLabelHover(addExam);
   await creditsField.fill("101");
   ok(await addExam.isDisabled(), "Values above 100 cannot be saved");
   await creditsField.fill("9");
+  await editor.getByRole("button", { name: "Increase credits", exact: true }).click();
+  equal(await creditsField.inputValue(), "10");
+  await editor.getByRole("button", { name: "Decrease credits", exact: true }).click();
+  equal(await creditsField.inputValue(), "9");
   const examDate = `${planningYear + 1}-02-12`;
   const europeanDate = `12/02/${planningYear + 1}`;
   const americanDate = `02/12/${planningYear + 1}`;
@@ -845,7 +1192,21 @@ try {
   await examDateField.fill(`31/02/${planningYear + 1}`);
   ok(await addExam.isDisabled(), "Invalid calendar dates cannot be saved");
   await examDateField.fill(`11/02/${planningYear + 1}`);
+  await page.mouse.move(0, 0);
+  ok(await editor.locator(".exam-editor-icon-button").evaluateAll(async (buttons) => {
+    const reference = document.querySelector(".streak-milestones-button")!;
+    await Promise.all(buttons.flatMap((button) => button.getAnimations().map((animation) => animation.finished.catch(() => {}))));
+    const expected = getComputedStyle(reference);
+    return buttons.length === 4 && buttons.every((button) => {
+      const { width, height } = button.getBoundingClientRect();
+      const style = getComputedStyle(button);
+      return width === 44 && height === 44 &&
+        ["background-color", "border-top-color", "border-radius", "box-shadow"].every((property) =>
+          style.getPropertyValue(property) === expected.getPropertyValue(property));
+    });
+  }), "The four exam editor buttons match the shared 44×44px secondary icon style");
   const openCalendar = editor.getByRole("button", { name: "Open calendar", exact: true });
+  await verifyButtonIconHover(openCalendar);
   await openCalendar.click();
   const examCalendar = page.getByRole("dialog", { name: "Exam date", exact: true });
   ok(await examCalendar.evaluate((popup) => {
@@ -880,9 +1241,12 @@ try {
   await winterTotals.getByText("1 exam", { exact: true }).waitFor();
   await winterTotals.getByText("9 CFU", { exact: true }).waitFor();
   equal(await unassigned.getByRole("button").count(), 0);
-  await action({ type: "exam.create", exam: { id: "browser-extra-exam", name: "Algorithms", academicYear: planningYear, session: "winter", credits: 3 } });
+  await workloadCard.locator(".exam-workloads").getByText("Light", { exact: true }).waitFor();
+  await action({ type: "exam.create", exam: { id: "browser-extra-exam", name: "Algorithms", academicYear: planningYear, session: "winter", credits: 16 } });
   await winterTotals.getByText("2 exams", { exact: true }).waitFor();
-  await winterTotals.getByText("12 CFU", { exact: true }).waitFor();
+  await winterTotals.getByText("25 CFU", { exact: true }).waitFor();
+  const winterWorkload = workloadCard.locator(".exam-workloads > div").filter({ hasText: "Winter session" });
+  await winterWorkload.getByText("Heavy", { exact: true }).waitFor();
   const winterMonthsLabel = "Edit months for Winter session";
   equal(await winter.getByRole("button", { name: winterMonthsLabel, exact: true }).count(), 0);
   await showStudyPage(page, "settings");
@@ -898,8 +1262,15 @@ try {
   await page.getByRole("button", { name: "Save preferences", exact: true }).click();
   await ready(page);
   await showStudyPage(page, "planning");
+  await workloadCard.getByText("Workload estimates are based on planned credits", { exact: true }).waitFor();
+  await winterWorkload.getByText("25 CATS", { exact: true }).waitFor();
+  await winterWorkload.getByText("Light", { exact: true }).waitFor();
+  await workloadLegendToggle.click();
+  await workloadRanges.first().waitFor();
+  deepEqual(await workloadRanges.allTextContents(), ["0 CATS", "1–30 CATS", "31–48 CATS", "49+ CATS"]);
+  await workloadLegendToggle.press("Enter");
   await winter.getByText("Dec–Feb", { exact: true }).waitFor();
-  await winterTotals.getByText("12 CATS", { exact: true }).waitFor();
+  await winterTotals.getByText("25 CATS", { exact: true }).waitFor();
   await winterDate.filter({ hasText: americanDate }).waitFor();
   await page.mouse.move(0, 0);
   ok(await winterTile.evaluate(async (tile) => {
@@ -944,19 +1315,48 @@ try {
   equal(await mobileDateField.inputValue(), `03/12/${planningYear + 2}`);
   await mobileDateField.fill(americanDate);
   await chooseOption(second, "Session", "Resit session", mobileEditor);
+  await mobileEditor.locator('.select-trigger svg[data-icon="lifebuoy"]').waitFor();
   await mobileEditor.getByRole("spinbutton", { name: "Credits (CATS)", exact: true }).fill("100");
+  ok(await mobileEditor.getByRole("button", { name: "Increase credits", exact: true }).isDisabled());
   await mobileEditor.getByRole("button", { name: "Save exam", exact: true }).tap();
   await mobileEditor.waitFor({ state: "hidden" });
+  const mobileWorkloadLegend = second.getByRole("button", { name: "Credit ranges", exact: true });
+  await mobileWorkloadLegend.tap();
+  ok(await second.locator(".workload-legend-panel").evaluate((panel) => {
+    const ranges = [...panel.querySelectorAll("li")].map((range) => range.getBoundingClientRect());
+    return ranges.length === 4 && ranges.every((range) => Math.abs(range.top - ranges[0].top) < 1) &&
+      panel.scrollWidth > panel.clientWidth && getComputedStyle(panel).overflowX === "auto";
+  }), "Narrow phones can scroll the single credit range row within the legend");
+  await mobileWorkloadLegend.tap();
   ok(await second.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), "Planning fits at 320px");
   await second.screenshot({ path: `${output}/planning-mobile-dark.png`, fullPage: true, animations: "disabled" });
   const resit = page.getByRole("region", { name: "Resit session", exact: true });
   const resitTotals = resit.getByTestId("exam-zone-totals");
   const resitTile = resit.getByRole("button", { name: examName });
   await resitTile.getByText("100 CATS", { exact: true }).waitFor();
-  await winterTotals.getByText("3 CATS", { exact: true }).waitFor();
+  await workloadCard.locator('.exam-workloads [data-workload="heavy"]').filter({ hasText: /^Heavy$/ }).waitFor();
+  await winterTotals.getByText("16 CATS", { exact: true }).waitFor();
+  const completedExams = page.getByRole("region", { name: "Completed", exact: true });
+  await resitTile.dragTo(completedExams.getByText("No completed exams", { exact: true }));
+  const completedTile = completedExams.getByRole("button", { name: examName });
+  await completedExams.getByTestId("exam-zone-totals").getByText("100 CATS", { exact: true }).waitFor();
+  await completedTile.locator(dateOnTile).waitFor();
+  await resitTotals.getByText("0 exams", { exact: true }).waitFor();
+  const resitWorkload = workloads.locator(":scope > div").filter({ hasText: "Resit session" });
+  await resitWorkload.getByText("0 CATS", { exact: true }).waitFor();
+  await resitWorkload.getByText("No credits", { exact: true }).waitFor();
   await page.reload();
   await ready(page);
   equal(new URL(page.url()).hash, "#planning");
+  await completedTile.locator(dateOnTile).waitFor();
+  const mobileCompleted = second.getByRole("region", { name: "Completed", exact: true });
+  await mobileCompleted.getByRole("button", { name: examName }).tap();
+  const completionSwitch = mobileEditor.getByRole("switch", { name: "Mark exam as completed", exact: true });
+  equal(await completionSwitch.isChecked(), true);
+  await completionSwitch.tap();
+  equal(await completionSwitch.isChecked(), false);
+  await mobileEditor.getByRole("button", { name: "Save exam", exact: true }).tap();
+  await mobileEditor.waitFor({ state: "hidden" });
   await resitTotals.getByText("100 CATS", { exact: true }).waitFor();
   await resitTile.locator(dateOnTile).waitFor();
   await resitTile.click();
@@ -965,9 +1365,29 @@ try {
   await editor.waitFor({ state: "hidden" });
   equal(await resitTile.locator("time").count(), 0);
   await resitTile.click();
-  await editor.getByRole("button", { name: "Remove exam", exact: true }).click();
-  await editor.getByRole("button", { name: "Remove exam", exact: true }).click();
+  const removeTrigger = editor.getByRole("button", { name: "Hold to remove", exact: true });
+  await removeTrigger.click();
+  await editor.getByLabel("Exam name").waitFor();
+  await removeTrigger.hover();
+  await page.mouse.down();
+  const removeHold = editor.locator(".hold-action");
+  equal(await removeHold.getAttribute("data-holding"), "true");
+  const fill = await removeTrigger.evaluate((button) => {
+    const { animationDuration, backgroundSize } = getComputedStyle(button);
+    return { duration: animationDuration, height: backgroundSize.split(" ")[1] };
+  });
+  deepEqual(fill, { duration: "1.2s", height: "100%" }, "The hold animates a full-height fill for 1.2 seconds");
+  await page.mouse.move(0, 0);
+  await page.mouse.up();
+  equal(await removeHold.getAttribute("data-holding"), "false", "Leaving the button cancels removal");
+  await removeTrigger.press("Enter");
+  await editor.getByText("Remove this exam from your plan?", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await editor.getByLabel("Exam name").waitFor();
+  await removeTrigger.hover();
+  await page.mouse.down();
   await editor.waitFor({ state: "hidden" });
+  await page.mouse.up();
   await resitTotals.getByText("0 exams", { exact: true }).waitFor();
   await resitTotals.getByText("0 CATS", { exact: true }).waitFor();
   await action({ type: "exam.delete", id: "browser-extra-exam" });
@@ -1054,24 +1474,96 @@ try {
   await second.getByRole("button", { name: "Pause timer", exact: true }).waitFor();
   await second.getByRole("button", { name: "Pause timer", exact: true }).click();
   await page.getByRole("button", { name: "Resume", exact: true }).waitFor();
-  // Exercise saving when only the exam periods and date format differ from the defaults.
+  // Save an activity year through Settings, then check that a reload and a second device use it.
   await action({ type: "preferences", patch: { ...DEFAULT_PREFERENCES, dateFormat: "mdy" } });
   await showStudyPage(page, "settings");
   await ready(page);
+  await chooseOption(page, "Date format", "Asian (yyyy/mm/dd)");
+  await chooseOption(page, "Default activity year", String(recordYear));
+  const preferredPlanningYear = `${planningYear + 1}–${planningYear + 2}`;
+  await chooseOption(page, "Default planning year", preferredPlanningYear);
+  const beforeYearSave = await snapshot();
+  equal(beforeYearSave.preferences.activityYear, null);
+  equal(beforeYearSave.preferences.planningYear, null);
+  await page.getByRole("button", { name: "Save preferences", exact: true }).click();
+  await page.waitForFunction((revision) =>
+    Number(document.querySelector<HTMLElement>(".app-shell")?.dataset.revision) > revision, beforeYearSave.revision);
+  await ready(page);
+  equal((await snapshot()).preferences.activityYear, recordYear);
+  equal((await snapshot()).preferences.planningYear, planningYear + 1);
+  equal((await snapshot()).preferences.dateFormat, "ymd");
+  await showStudyPage(page, "planning");
+  await yearPicker.filter({ hasText: preferredPlanningYear }).waitFor();
+  await chooseOption(page, "Academic year", currentAcademicYear);
+  await yearPicker.filter({ hasText: currentAcademicYear }).waitFor();
+  await page.reload();
+  await ready(page);
+  await yearPicker.filter({ hasText: preferredPlanningYear }).waitFor();
+  await showStudyPage(second, "planning");
+  await second.getByRole("combobox", { name: "Academic year", exact: true }).filter({ hasText: preferredPlanningYear }).waitFor();
+  await showStudyPage(page, "activity");
+  await page.reload();
+  await ready(page);
+  await page.getByRole("combobox", { name: "Activity year", exact: true }).filter({ hasText: String(recordYear) }).waitFor();
+  await streakDates.nth(1).waitFor();
+  ok(await streakDates.evaluateAll(dates => dates.every(date =>
+    date.textContent === date.getAttribute("datetime")!.replaceAll("-", "/"))), "The longest streak uses the saved Asian date format");
+  await showStudyPage(second, "activity");
+  await ready(second);
+  await second.getByRole("combobox", { name: "Activity year", exact: true }).filter({ hasText: String(recordYear) }).waitFor();
+
+  // Restore the current year along with the other Settings defaults.
+  await showStudyPage(page, "settings");
   const beforeRestore = await snapshot();
   await examPeriods.getByText("Dec–Feb", { exact: true }).waitFor();
-  await page.getByRole("button", { name: "Restore defaults", exact: true }).click();
+  const restoreDefaults = page.getByRole("button", { name: "Hold to restore defaults", exact: true });
+  await page.mouse.move(0, 0);
+  const restoreResting = await holdButtonStyle(restoreDefaults);
+  await restoreDefaults.click();
+  await examPeriods.getByText("Dec–Feb", { exact: true }).waitFor();
+  await restoreDefaults.hover();
+  await page.mouse.down();
   await examPeriods.getByText("Jan–Feb", { exact: true }).waitFor();
+  deepEqual(await holdButtonStyle(restoreDefaults), restoreResting, "Restore defaults returns to its resting style before pointer release");
+  await page.mouse.up();
   await page.getByRole("combobox", { name: "Date format", exact: true }).filter({ hasText: "European (dd/mm/yyyy)" }).waitFor();
+  await page.getByRole("combobox", { name: "Default activity year", exact: true }).filter({ hasText: "Current year" }).waitFor();
+  await planningSettings.getByRole("combobox", { name: "Default planning year", exact: true })
+    .filter({ hasText: "Current academic year" }).waitFor();
   deepEqual((await snapshot()).sessionMonths, beforeRestore.sessionMonths, "Restore updates only the Settings draft until saved");
-  await page.getByRole("button", { name: "Save preferences", exact: true }).click();
-  await page.getByText("Preferences saved.", { exact: true }).waitFor();
+  const savePreferencesButton = page.getByRole("button", { name: "Save preferences", exact: true });
+  const saveFeedback = page.locator(".settings-footer").getByRole("status");
+  let releaseSave!: () => void;
+  const saveGate = new Promise<void>((resolve) => { releaseSave = resolve; });
+  await page.route("**/api/action", async (route) => {
+    await saveGate;
+    await route.continue();
+  }, { times: 1 });
+  try {
+    await savePreferencesButton.click();
+    await saveFeedback.getByText("Saving preferences…", { exact: true }).waitFor();
+    ok(await savePreferencesButton.isDisabled(), "The save button is disabled while the request is pending");
+  } finally {
+    releaseSave();
+  }
+  const savedMessage = saveFeedback.getByText("Preferences saved.", { exact: true });
+  await savedMessage.waitFor();
+  await saveFeedback.locator('svg[data-icon="check"]').waitFor();
   await ready(page);
   const afterRestore = await snapshot();
   deepEqual(afterRestore.sessionMonths, DEFAULT_SESSION_MONTHS);
   equal(afterRestore.preferences.dateFormat, "dmy");
+  equal(afterRestore.preferences.activityYear, null);
+  equal(afterRestore.preferences.planningYear, null);
   deepEqual(afterRestore.timer, beforeRestore.timer, "Saving defaults preserves the paused timer");
+  await saveFeedback.locator('[data-state="saved"][data-fading="true"]').waitFor({ timeout: 6500 });
+  await savedMessage.waitFor({ state: "detached" });
+  await savePreferencesButton.click();
+  await savedMessage.waitFor();
+  await page.locator('input[name="focusMinutes"]').fill(String(DEFAULT_PREFERENCES.focusMinutes + 1));
+  await savedMessage.waitFor({ state: "hidden" });
   await showStudyPage(second, "planning");
+  await second.getByRole("combobox", { name: "Academic year", exact: true }).filter({ hasText: currentAcademicYear }).waitFor();
   await mobileWinter.getByText("Jan–Feb", { exact: true }).waitFor();
   await secondDevice.close();
   await desktop.close();

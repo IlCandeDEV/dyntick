@@ -5,10 +5,15 @@ export type TimerStatus = "idle" | "running" | "paused" | "completed";
 export type ThemeMode = "system" | "light" | "dark";
 export const LANGUAGES = ["en", "it", "de", "es"] as const;
 export const MAX_CYCLE_SESSIONS = 6;
+export const FIRST_ACTIVITY_YEAR = 2026;
 export type Language = typeof LANGUAGES[number];
 
 export function isLanguage(value: unknown): value is Language {
   return LANGUAGES.some((language) => language === value);
+}
+
+export function isActivityYear(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= FIRST_ACTIVITY_YEAR && value <= 9999;
 }
 
 export interface FocusCompletion {
@@ -32,6 +37,8 @@ export interface Preferences {
   language: Language;
   creditSystem: CreditSystem;
   dateFormat: DateFormat;
+  activityYear: number | null;
+  planningYear: number | null;
 }
 
 export interface TimerState {
@@ -58,6 +65,8 @@ export const DEFAULT_PREFERENCES: Readonly<Preferences> = Object.freeze({
   language: "en",
   creditSystem: "CFU",
   dateFormat: "dmy",
+  activityYear: null,
+  planningYear: null,
 });
 
 export const MODES: readonly Mode[] = ["focus", "shortBreak", "longBreak"];

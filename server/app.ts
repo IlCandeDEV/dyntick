@@ -1,9 +1,9 @@
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { extname, relative, resolve } from "node:path";
 import { parseActivity } from "../src/activity.ts";
-import { EXAM_MONTHS, EXAM_SESSIONS, isCreditSystem, isDateFormat, isExamDate, isExamMonth, isExamSession, MAX_EXAM_CREDITS, MAX_EXAM_NAME_LENGTH, type ExamSession } from "../src/planning.ts";
+import { EXAM_MONTHS, EXAM_SESSIONS, isCreditSystem, isDateFormat, isExamDate, isExamMonth, isExamSession, isPlanningYear, MAX_EXAM_CREDITS, MAX_EXAM_NAME_LENGTH, type ExamSession } from "../src/planning.ts";
 import type { Action } from "../src/protocol.ts";
-import { isLanguage, MAX_CYCLE_SESSIONS, MODES, type Preferences } from "../src/timer.ts";
+import { isActivityYear, isLanguage, MAX_CYCLE_SESSIONS, MODES, type Preferences } from "../src/timer.ts";
 import { StateConflict, StudyDatabase } from "./db.ts";
 import { createLatestReleaseLookup, type ReleaseFetch } from "./releases.ts";
 
@@ -57,6 +57,11 @@ function examDate(value: unknown): string | null {
   throw new HttpError(400, "invalid_exam_date");
 }
 
+function examCompleted(value: unknown): boolean {
+  if (typeof value === "boolean") return value;
+  throw new HttpError(400, "invalid_exam_completed");
+}
+
 function examMonths(value: unknown) {
   if (!Array.isArray(value) || value.length === 0 || value.length > EXAM_MONTHS.length ||
       !value.every(isExamMonth) || new Set(value).size !== value.length) {
@@ -78,18 +83,19 @@ function actionFrom(value: unknown): Action {
   }
   if (value.type === "exam.create" && object(value.exam)) {
     only(value, ["type", "exam"]);
-    only(value.exam, ["id", "name", "academicYear", "session", "credits", "examDate"]);
+    only(value.exam, ["id", "name", "academicYear", "session", "credits", "examDate", "completed"]);
     const { id: examId, name, academicYear, session } = value.exam;
     id(examId);
     if (typeof academicYear !== "number" || !integer(academicYear, 1000, 9998)) throw new HttpError(400, "invalid_academic_year");
     return { type: value.type, exam: { id: examId, name: examName(name), academicYear, session: examSession(session),
       ...("credits" in value.exam ? { credits: examCredits(value.exam.credits) } : {}),
       ...("examDate" in value.exam ? { examDate: examDate(value.exam.examDate) } : {}),
+      ...("completed" in value.exam ? { completed: examCompleted(value.exam.completed) } : {}),
     } };
   }
   if (value.type === "exam.update" && object(value.patch)) {
     only(value, ["type", "id", "patch"]);
-    only(value.patch, ["name", "session", "credits", "examDate"]);
+    only(value.patch, ["name", "session", "credits", "examDate", "completed"]);
     id(value.id);
     if (Object.keys(value.patch).length === 0) throw new HttpError(400, "invalid_action");
     return { type: value.type, id: value.id, patch: {
@@ -97,6 +103,7 @@ function actionFrom(value: unknown): Action {
       ...("session" in value.patch ? { session: examSession(value.patch.session) } : {}),
       ...("credits" in value.patch ? { credits: examCredits(value.patch.credits) } : {}),
       ...("examDate" in value.patch ? { examDate: examDate(value.patch.examDate) } : {}),
+      ...("completed" in value.patch ? { completed: examCompleted(value.patch.completed) } : {}),
     } };
   }
   if (value.type === "exam.delete") {
@@ -113,7 +120,8 @@ function actionFrom(value: unknown): Action {
   if (value.type === "preferences" && object(value.patch)) {
     only(value, ["type", "patch", "sessionMonths"]);
     const patch = value.patch;
-    only(patch, ["focusMinutes", "shortBreakMinutes", "longBreakMinutes", "longBreakInterval", "soundEnabled", "theme", "language", "creditSystem", "dateFormat"]);
+    only(patch, ["focusMinutes", "shortBreakMinutes", "longBreakMinutes", "longBreakInterval", "soundEnabled", "theme",
+      "language", "creditSystem", "dateFormat", "activityYear", "planningYear"]);
     for (const [key, next] of Object.entries(patch)) {
       const valid = key === "longBreakInterval" ? integer(next, 1, MAX_CYCLE_SESSIONS)
         : key === "soundEnabled" ? typeof next === "boolean"
@@ -121,6 +129,8 @@ function actionFrom(value: unknown): Action {
         : key === "language" ? isLanguage(next)
         : key === "creditSystem" ? isCreditSystem(next)
         : key === "dateFormat" ? isDateFormat(next)
+        : key === "activityYear" ? next === null || isActivityYear(next)
+        : key === "planningYear" ? next === null || isPlanningYear(next)
         : integer(next, 1, 180);
       if (!valid) throw new HttpError(400, "invalid_preferences");
     }

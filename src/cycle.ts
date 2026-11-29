@@ -45,7 +45,7 @@ export function cycleLayout(availableWidth: number, sessions: number) {
   const inset = 28;
   const count = sessions * 2;
   const rx = (width - inset * 2) / 2;
-  for (let height = 232; height <= 800; height += 4) {
+  for (let height = 244; height <= 800; height += 4) {
     const ry = (height - inset * 2) / 2;
     let length = 0;
     const samples = Array.from({ length: 361 }, (_, index) => {
@@ -70,7 +70,7 @@ export function cycleLayout(availableWidth: number, sessions: number) {
       };
     };
     const captionWidth = Math.min(110, width - 112);
-    const caption = { left: width / 2 - captionWidth / 2, right: width / 2 + captionWidth / 2, top: height / 2 - 40, bottom: height / 2 + 40 };
+    const caption = { left: width / 2 - captionWidth / 2, right: width / 2 + captionWidth / 2, top: height / 2 - 50, bottom: height / 2 + 50 };
     const apart = (a: typeof caption, b: typeof caption) => a.right + 3 <= b.left || b.right + 3 <= a.left || a.bottom + 3 <= b.top || b.bottom + 3 <= a.top;
     for (let shift = 0; shift < 24; shift++) {
       const offset = shift / (count * 24);

@@ -1,18 +1,21 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from "react";
 import { Button } from "@astryxdesign/core/Button";
+import { Switch } from "@astryxdesign/core/Switch";
 import { localDayKey } from "./activity.ts";
 import { ExamDatePicker } from "./ExamDatePicker.tsx";
+import { HoldActionButton } from "./HoldActionButton.tsx";
 import { Icon, type IconName } from "./Icons.tsx";
+import { PlanningSummary } from "./PlanningSummary.tsx";
 import { SelectMenu } from "./SelectMenu.tsx";
 import type { Messages } from "./i18n.ts";
 import {
-  academicYearAt, EXAM_SESSIONS, formatExamDate, formatSessionMonths, MAX_EXAM_CREDITS, MAX_EXAM_NAME_LENGTH, isExamSession, parseExamDate,
-  type CreditSystem, type DateFormat, type Exam, type ExamAction, type ExamPatch, type ExamSession, type MonthLabel, type SessionMonths,
+  examDestination, examZonesForYear, EXAM_SESSIONS, formatAcademicYear, formatExamDate, formatSessionMonths, MAX_EXAM_CREDITS, MAX_EXAM_NAME_LENGTH, isExamSession, parseExamDate,
+  type CreditSystem, type DateFormat, type Exam, type ExamAction, type ExamPatch, type ExamSession, type ExamZone, type MonthLabel, type SessionMonths,
 } from "./planning.ts";
 import { newClientId } from "./protocol.ts";
 
 type Editor = { exam: Exam; creating: boolean };
-type Drag = { examId: string; destination?: ExamSession | null };
+type Drag = { examId: string; destination?: ExamZone };
 
 const SESSION_ICONS: Record<ExamSession, IconName> = { winter: "snow", summer: "waves", resit: "lifebuoy" };
 
@@ -32,9 +35,10 @@ function ExamEditor({ editor, currentExam, creditSystem, dateFormat, messages, t
   const copy = messages.planning;
   const dialog = useRef<HTMLDialogElement>(null);
   const dateField = useRef<HTMLInputElement>(null);
-  const confirmButton = useRef<HTMLParagraphElement>(null);
+  const confirmQuestion = useRef<HTMLParagraphElement>(null);
   const [name, setName] = useState(exam.name);
   const [session, setSession] = useState(exam.session);
+  const [completed, setCompleted] = useState(exam.completed ?? false);
   const [creditInput, setCreditInput] = useState(String(exam.credits));
   // Keep the order of an in-progress entry if Settings is edited on another device.
   const [inputFormat] = useState(dateFormat);
@@ -59,7 +63,7 @@ function ExamEditor({ editor, currentExam, creditSystem, dateFormat, messages, t
   }, []);
 
   useLayoutEffect(() => {
-    if (confirming) confirmButton.current?.focus();
+    if (confirming) confirmQuestion.current?.focus();
   }, [confirming]);
 
   useEffect(() => {
@@ -67,14 +71,15 @@ function ExamEditor({ editor, currentExam, creditSystem, dateFormat, messages, t
       (submitted.name === undefined || submitted.name === currentExam.name) &&
       (submitted.session === undefined || submitted.session === currentExam.session) &&
       (submitted.credits === undefined || submitted.credits === currentExam.credits) &&
-      (submitted.examDate === undefined || submitted.examDate === currentExam.examDate)) onDismiss();
+      (submitted.examDate === undefined || submitted.examDate === currentExam.examDate) &&
+      (submitted.completed === undefined || submitted.completed === currentExam.completed)) onDismiss();
   }, [submitted, currentExam, onDismiss]);
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (disabled || invalidName || invalidCredits || invalidDate || confirming) return;
     if (creating) {
-      onChange({ type: "exam.create", exam: { ...exam, name: trimmedName, session, credits, examDate } });
+      onChange({ type: "exam.create", exam: { ...exam, name: trimmedName, session, credits, examDate, completed } });
       return;
     }
     // Only send the fields edited here, preserving other changes received while the dialog was open.
@@ -83,39 +88,61 @@ function ExamEditor({ editor, currentExam, creditSystem, dateFormat, messages, t
     if (session !== exam.session && session !== currentExam?.session) patch.session = session;
     if (credits !== exam.credits && credits !== currentExam?.credits) patch.credits = credits;
     if (examDate !== (exam.examDate ?? null) && examDate !== currentExam?.examDate) patch.examDate = examDate;
+    if (completed !== (exam.completed ?? false) && completed !== currentExam?.completed) patch.completed = completed;
     if (Object.keys(patch).length === 0) { onDismiss(); return; }
     setSubmitted(patch);
     onChange({ type: "exam.update", id: exam.id, patch });
   };
 
+  const cancelRemove = () => {
+    setConfirming(false);
+    requestAnimationFrame(() => dialog.current?.querySelector<HTMLButtonElement>(".hold-action button")?.focus());
+  };
+  const removeExam = () => onChange({ type: "exam.delete", id: exam.id });
+
   return <>
-    <dialog ref={dialog} className="exam-editor" aria-labelledby="exam-editor-title" onCancel={(event) => {
+    <dialog ref={dialog} className="exam-editor exam-edit-dialog" aria-labelledby="exam-editor-title" onCancel={(event) => {
       if (event.target !== event.currentTarget) return;
       event.preventDefault();
-      onDismiss();
+      if (confirming) cancelRemove();
+      else onDismiss();
     }}>
-      <h2 id="exam-editor-title">{creating ? copy.addExam : copy.editExam}</h2>
+      <header className="exam-editor-header">
+        <span className="exam-editor-emblem"><Icon name={creating ? "plus" : "pencil"} width="20" height="20" /></span>
+        <div>
+          <h2 id="exam-editor-title">{creating ? copy.addExam : copy.editExam}</h2>
+          <p>{formatAcademicYear(exam.academicYear)}</p>
+        </div>
+      </header>
       <form onSubmit={submit}>
-        <fieldset disabled={disabled || confirming}>
+        <fieldset disabled={disabled || confirming} hidden={confirming}>
           <label className="field">
             <span>{copy.examName}</span>
             <input type="text" name="examName" value={name} maxLength={MAX_EXAM_NAME_LENGTH} required
               autoFocus onChange={(event) => setName(event.currentTarget.value)} />
           </label>
           <div className="exam-editor-details">
-            <SelectMenu label={copy.session} icon="planning" isLabelHidden={false} isDisabled={disabled || confirming}
+            <SelectMenu label={copy.session} icon={session ? SESSION_ICONS[session] : "calendar-pending"}
+              isLabelHidden={false} isDisabled={disabled || confirming}
               value={session ?? "unscheduled"} options={[
                 { value: "unscheduled", label: copy.unscheduled },
                 ...EXAM_SESSIONS.map((period) => ({ value: period, label: copy.sessions[period] })),
               ]} onChange={(value) => setSession(isExamSession(value) ? value : null)} />
-            <label className="field">
-              <span>{copy.examCredits} ({creditSystem})</span>
-              <span className="number-field">
-                <input type="number" name="examCredits" inputMode="numeric" min={0} max={MAX_EXAM_CREDITS} step={1} required
+            <div className="field">
+              <label htmlFor="exam-editor-credits">{copy.examCredits} ({creditSystem})</label>
+              <div className="number-field exam-credit-stepper">
+                <Button label={copy.decreaseExamCredits} type="button" variant="secondary" size="lg" isIconOnly
+                  className="secondary-icon-button exam-editor-icon-button" icon={<Icon name="minus" width="16" height="16" />}
+                  isDisabled={disabled || invalidCredits || credits === 0} onClick={() => setCreditInput(String(credits - 1))} />
+                <input id="exam-editor-credits" type="number" name="examCredits" inputMode="numeric"
+                  min={0} max={MAX_EXAM_CREDITS} step={1} required
                   value={creditInput} onChange={(event) => setCreditInput(event.currentTarget.value)}
                   aria-invalid={invalidCredits || undefined} aria-describedby={invalidCredits ? "exam-credit-range" : undefined} />
-              </span>
-            </label>
+                <Button label={copy.increaseExamCredits} type="button" variant="secondary" size="lg" isIconOnly
+                  className="secondary-icon-button exam-editor-icon-button" icon={<Icon name="plus" width="16" height="16" />}
+                  isDisabled={disabled || invalidCredits || credits === MAX_EXAM_CREDITS} onClick={() => setCreditInput(String(credits + 1))} />
+              </div>
+            </div>
           </div>
           {invalidCredits && <p id="exam-credit-range" className="field-hint">{copy.examCreditRange(MAX_EXAM_CREDITS)}</p>}
           <div className="exam-editor-date">
@@ -126,29 +153,37 @@ function ExamEditor({ editor, currentExam, creditSystem, dateFormat, messages, t
                 onBlur={() => { if (examDate) setDateInput(formatExamDate(examDate, inputFormat)); }}
                 aria-invalid={invalidDate || undefined} aria-describedby={invalidDate ? "exam-date-hint" : undefined} />
             </label>
-            <Button label={copy.openExamCalendar} type="button" variant="ghost" size="sm" isIconOnly aria-haspopup="dialog"
-              icon={<Icon name="calendar" width="18" height="18" />} className="settings-secondary-action" onClick={(event) => {
+            <Button label={copy.openExamCalendar} type="button" variant="secondary" size="lg" isIconOnly aria-haspopup="dialog"
+              icon={<Icon name="calendar" width="18" height="18" />}
+              className="secondary-icon-button exam-editor-icon-button" onClick={(event) => {
                 event.currentTarget.focus({ preventScroll: true });
                 setCalendarOpen(true);
               }} />
-            {dateInput && <Button label={copy.clearExamDate} type="button" variant="ghost" size="sm"
-              className="settings-secondary-action" onClick={() => {
+            <Button label={copy.clearExamDate} type="button" variant="secondary" size="lg" isIconOnly isDisabled={disabled || !dateInput}
+              icon={<Icon name="close" width="18" height="18" />} className="secondary-icon-button exam-editor-icon-button" onClick={() => {
                 setDateInput("");
                 dateField.current?.focus();
-              }} />}
+              }} />
           </div>
           {invalidDate && <p id="exam-date-hint" className="field-hint">{copy.invalidExamDate(datePattern)}</p>}
+          <div className="exam-editor-completion">
+            <Switch label={copy.markExamCompleted} value={completed} onChange={setCompleted}
+              labelPosition="start" labelSpacing="spread" width="100%" />
+          </div>
         </fieldset>
+        {confirming && <div className="exam-remove-confirmation">
+          <p ref={confirmQuestion} tabIndex={-1}>{copy.confirmRemove}</p>
+          <p>{exam.name}</p>
+        </div>}
         <p className="exam-editor-status" role="status">{status}</p>
         <footer className="exam-editor-actions">
           {confirming ? <>
-            <p className="exam-remove-question" ref={confirmButton} tabIndex={-1}>{copy.confirmRemove}</p>
-            <Button label={copy.back} type="button" variant="ghost" onClick={() => setConfirming(false)} />
+            <Button label={copy.back} type="button" variant="ghost" onClick={cancelRemove} />
             <Button label={copy.removeExam} type="button" variant="secondary" className="exam-remove-button"
-              isDisabled={disabled} onClick={() => onChange({ type: "exam.delete", id: exam.id })} />
+              isDisabled={disabled} onClick={removeExam} />
           </> : <>
-            {!creating && <Button label={copy.removeExam} type="button" variant="ghost" className="exam-remove-trigger"
-              isDisabled={disabled} onClick={() => setConfirming(true)} />}
+            {!creating && <HoldActionButton label={copy.holdToRemoveExam} className="exam-remove-button" disabled={disabled || calendarOpen}
+              onHold={removeExam} onKeyboardActivate={() => setConfirming(true)} />}
             <Button label={copy.cancel} type="button" variant="ghost" onClick={onDismiss} />
             <Button label={creating ? copy.addExam : copy.saveExam} type="submit" variant="primary" className="save-button"
               isDisabled={disabled || invalidName || invalidCredits || invalidDate} />
@@ -162,13 +197,17 @@ function ExamEditor({ editor, currentExam, creditSystem, dateFormat, messages, t
   </>;
 }
 
-export function PlanningPage({ exams, creditSystem, sessionMonths, monthLabels, dateFormat, now, active, disabled, status, copy: messages, onChange }: {
+export function PlanningPage({ exams, creditSystem, sessionMonths, monthLabels, dateFormat, now, currentYear, preferredYear, yearChoices,
+  active, disabled, status, copy: messages, onChange }: {
   exams: readonly Exam[];
   creditSystem: CreditSystem;
   sessionMonths: Readonly<SessionMonths>;
   monthLabels: readonly MonthLabel[];
   dateFormat: DateFormat;
   now: number;
+  currentYear: number;
+  preferredYear: number | null;
+  yearChoices: readonly number[];
   active: boolean;
   disabled: boolean;
   status: string;
@@ -179,23 +218,24 @@ export function PlanningPage({ exams, creditSystem, sessionMonths, monthLabels, 
   const [selectedYear, setSelectedYear] = useState<number | null>(null);
   const [editor, setEditor] = useState<Editor | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
-  const currentYear = academicYearAt(new Date(now));
-  const year = selectedYear ?? currentYear;
-  const years = useMemo(() => [...new Set([currentYear - 1, currentYear, currentYear + 1, year,
-    ...exams.map((exam) => exam.academicYear)])].sort((left, right) => right - left), [currentYear, exams, year]);
-  const yearExams = useMemo(() => exams.filter((exam) => exam.academicYear === year), [exams, year]);
+  const today = localDayKey(new Date(now));
+  const year = editor?.exam.academicYear ?? selectedYear ?? preferredYear ?? currentYear;
+  const years = useMemo(() => yearChoices.includes(year) ? yearChoices : [...yearChoices, year].sort((left, right) => right - left),
+    [yearChoices, year]);
+  const zones = useMemo(() => examZonesForYear(exams, year), [exams, year]);
   const currentExam = editor ? exams.find((exam) => exam.id === editor.exam.id) : undefined;
-  const draggedExam = drag ? yearExams.find((exam) => exam.id === drag.examId) : undefined;
+  const draggedExam = drag ? exams.find((exam) => exam.id === drag.examId && exam.academicYear === year) : undefined;
   const editorFinished = editor && editor.creating === Boolean(currentExam);
 
   const dismissEditor = () => {
     setEditor(null);
     if (!editor || !active) return;
     const cardId = `exam-card-${editor.exam.id}`;
+    const completionChanged = currentExam && Boolean(currentExam.completed) !== Boolean(editor.exam.completed);
     requestAnimationFrame(() => {
       if (document.getElementById("panel-planning")?.inert || document.querySelector(".exam-editor[open]")) return;
       const target = document.getElementById(cardId) ?? document.getElementById("planning-add-exam");
-      target?.focus({ preventScroll: true });
+      target?.focus({ preventScroll: !completionChanged });
     });
   };
 
@@ -203,28 +243,31 @@ export function PlanningPage({ exams, creditSystem, sessionMonths, monthLabels, 
     if (!active) { setEditor(null); setDrag(null); }
   }, [active]);
 
+  useEffect(() => setSelectedYear(null), [preferredYear]);
+
   useEffect(() => {
     if (editorFinished) dismissEditor();
   }, [editorFinished]);
 
-  function examZone(session: ExamSession | null) {
-    const title = session ? copy.sessions[session] : copy.unscheduled;
+  function examZone(destination: ExamZone) {
+    const session = isExamSession(destination) ? destination : null;
+    const completed = destination === "completed";
+    const title = completed ? copy.completed : session ? copy.sessions[session] : copy.unscheduled;
+    const icon = completed ? "check" : session ? SESSION_ICONS[session] : "calendar-pending";
     const iconSize = session ? 28 : 19;
-    const items = yearExams.filter((exam) => exam.session === session);
-    const totalCredits = items.reduce((total, exam) => total + exam.credits, 0);
-    const canDrop = !disabled && draggedExam && draggedExam.session !== session;
-    const destination = session ?? "unscheduled";
+    const { exams: items, credits: totalCredits } = zones[destination];
+    const canDrop = !disabled && draggedExam && examDestination(draggedExam) !== destination;
     return (
       <section className="exam-zone" aria-labelledby={`exam-zone-${destination}`} data-exam-zone={destination}
-        data-drop-ready={!!canDrop} data-drop-active={!!canDrop && drag?.destination === session}
+        data-drop-ready={!!canDrop} data-drop-active={!!canDrop && drag?.destination === destination}
         onDragOver={(event) => {
           if (!canDrop) return;
           event.preventDefault();
           event.dataTransfer.dropEffect = "move";
-          if (drag?.destination !== session) setDrag({ examId: draggedExam.id, destination: session });
+          if (drag?.destination !== destination) setDrag({ examId: draggedExam.id, destination });
         }}
         onDragLeave={(event) => {
-          if (drag && drag.destination === session && !(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) {
+          if (drag && drag.destination === destination && !(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) {
             setDrag({ examId: drag.examId });
           }
         }}
@@ -233,21 +276,22 @@ export function PlanningPage({ exams, creditSystem, sessionMonths, monthLabels, 
           event.preventDefault();
           setDrag(null);
           if (event.dataTransfer.getData("text/plain") === draggedExam.id) {
-            onChange({ type: "exam.update", id: draggedExam.id, patch: { session } });
+            const patch = completed ? { completed: true } : { session, ...(draggedExam.completed ? { completed: false } : {}) };
+            onChange({ type: "exam.update", id: draggedExam.id, patch });
           }
         }}>
         <header className="exam-zone-header">
           <span className="exam-zone-icon">
-            <Icon name={session ? SESSION_ICONS[session] : "calendar-pending"} width={iconSize} height={iconSize} />
+            <Icon name={icon} width={iconSize} height={iconSize} />
           </span>
           <div>
             <h3 id={`exam-zone-${destination}`}>{title}</h3>
-            {session && <>
-              <p>{formatSessionMonths(sessionMonths[session], monthLabels)}</p>
+            {session && <p>{formatSessionMonths(sessionMonths[session], monthLabels)}</p>}
+            {(session || completed) && (
               <p className="exam-zone-totals" data-testid="exam-zone-totals">
                 <span>{copy.examCount(items.length)}</span><span>{totalCredits} {creditSystem}</span>
               </p>
-            </>}
+            )}
           </div>
         </header>
         {items.length > 0 ? <ul className="exam-tiles">
@@ -260,13 +304,13 @@ export function PlanningPage({ exams, creditSystem, sessionMonths, monthLabels, 
                 event.dataTransfer.effectAllowed = "move";
                 setDrag({ examId: exam.id });
               }} onDragEnd={() => setDrag(null)}>
-              <span className="exam-tile-emblem"><Icon name="book" width="17" height="17" /></span>
+              <span className="exam-tile-emblem"><Icon name={completed ? "check" : "book"} width="17" height="17" /></span>
               <span className="exam-tile-copy">
-                <span className="exam-tile-title">{exam.name}</span>
-                <span className="exam-tile-credits">{exam.credits} {creditSystem}</span>
+                <span className="exam-tile-title button-label">{exam.name}</span>
+                <span className="exam-tile-credits button-label">{exam.credits} {creditSystem}</span>
                 {exam.examDate && <time className="exam-tile-date" dateTime={exam.examDate}>
                   <Icon name="calendar" width="12" height="12" />
-                  {formatExamDate(exam.examDate, dateFormat)}
+                  <span className="button-label">{formatExamDate(exam.examDate, dateFormat)}</span>
                 </time>}
               </span>
               <span className="exam-tile-actions">
@@ -275,39 +319,44 @@ export function PlanningPage({ exams, creditSystem, sessionMonths, monthLabels, 
               </span>
             </button>
           </li>)}
-        </ul> : <p className="exam-zone-empty">{session ? copy.noPlannedExams : copy.noUnscheduledExams}</p>}
+        </ul> : <p className="exam-zone-empty">{completed ? copy.noCompletedExams : session ? copy.noPlannedExams : copy.noUnscheduledExams}</p>}
       </section>
     );
   }
 
-  return (
+  return <>
     <section className="planning-page" aria-labelledby="exam-session-title">
       <header className="planning-header">
         <div className="planning-intro">
           <h2 id="exam-session-title">{copy.examSession}</h2>
-          <p>
+          <p className="study-card-note">
+            <Icon name="info" width="16" height="16" />
             <span className="planning-pointer-hint">{copy.instructions}</span>
             <span className="planning-touch-hint">{copy.touchInstructions}</span>
           </p>
         </div>
         <div className="planning-controls">
           <SelectMenu label={copy.academicYear} icon="calendar" className="planning-year" isLabelHidden={false}
-            value={String(year)} options={years.map((start) => ({ value: String(start), label: `${start}–${start + 1}` }))}
+            value={String(year)} options={years.map((start) => ({ value: String(start), label: formatAcademicYear(start) }))}
             onChange={(value) => { if (value !== null) setSelectedYear(Number(value)); }} />
           <Button id="planning-add-exam" label={copy.addExam} variant="primary" className="save-button" aria-haspopup="dialog"
             icon={<Icon name="plus" width="17" height="17" />} isDisabled={disabled} onClick={() => {
               setSelectedYear(year);
-              setEditor({ creating: true, exam: { id: newClientId(), name: "", academicYear: year, session: null, credits: 0, examDate: null } });
+              setEditor({ creating: true, exam: { id: newClientId(), name: "", academicYear: year, session: null, credits: 0, examDate: null, completed: false } });
             }} />
         </div>
       </header>
       <ol className="exam-timeline" role="list">
         {EXAM_SESSIONS.map((session) => <li key={session}>{examZone(session)}</li>)}
       </ol>
-      {examZone(null)}
+      <div className="exam-extra-zones">
+        {examZone("unscheduled")}
+        {examZone("completed")}
+      </div>
       {active && editor && !editorFinished && <ExamEditor key={editor.exam.id} editor={editor} currentExam={currentExam}
-        creditSystem={creditSystem} dateFormat={dateFormat} today={localDayKey(new Date(now))} messages={messages} disabled={disabled}
+        creditSystem={creditSystem} dateFormat={dateFormat} today={today} messages={messages} disabled={disabled}
         status={status} onChange={onChange} onDismiss={dismissEditor} />}
     </section>
-  );
+    <PlanningSummary exams={exams} zones={zones} today={today} creditSystem={creditSystem} dateFormat={dateFormat} messages={messages} />
+  </>;
 }

@@ -16,9 +16,13 @@ function memoryStorage(): StorageLike {
 
 test("valid preferences round-trip through browser storage", () => {
   const storage = memoryStorage();
-  const custom = { ...preferences, focusMinutes: 45, theme: "dark" as const, soundEnabled: false, creditSystem: "ECTS" as const, dateFormat: "mdy" as const };
+  const custom = { ...preferences, focusMinutes: 45, theme: "dark" as const, soundEnabled: false,
+    creditSystem: "ECTS" as const, dateFormat: "mdy" as const, activityYear: 2026, planningYear: 2027 };
   equal(writeStorage(storage, PREFERENCES_KEY, custom), true);
   deepEqual(parsePreferences(readStorage(storage, PREFERENCES_KEY)), custom);
+  deepEqual(parsePreferences(JSON.stringify({ ...custom, dateFormat: "ymd" })), { ...custom, dateFormat: "ymd" });
+  deepEqual(parsePreferences(JSON.stringify({ ...custom, activityYear: 2025 })), { ...custom, activityYear: null });
+  deepEqual(parsePreferences(JSON.stringify({ ...custom, planningYear: 9999 })), { ...custom, planningYear: null });
 });
 
 test("invalid or missing preferences recover safely with field-level defaults", () => {
@@ -26,6 +30,7 @@ test("invalid or missing preferences recover safely with field-level defaults", 
   const result = parsePreferences(JSON.stringify({
     focusMinutes: 0, shortBreakMinutes: 8, longBreakMinutes: 181,
     longBreakInterval: 1.5, soundEnabled: "yes", theme: "unrecognized", creditSystem: "unrecognized", dateFormat: "unrecognized",
+    activityYear: "2025",
   }));
   deepEqual(result, { ...preferences, shortBreakMinutes: 8 });
 });

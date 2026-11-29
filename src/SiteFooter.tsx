@@ -34,8 +34,13 @@ export function SiteFooter({ copy }: { copy: Messages }) {
         {latest ? `v${latest}` : "—"}
       </strong></span>
     </div>
-    <a href="https://github.com/IlCandeDEV/dyntick" target="_blank" rel="noopener noreferrer">
-      GitHub<Icon name="arrow" width="15" height="15" />
-    </a>
+    <div className="site-footer-actions">
+      <a href="https://ko-fi.com/ilcandedev" target="_blank" rel="noopener noreferrer">
+        <span className="button-label">{copy.supportProject}</span><Icon name="arrow" width="15" height="15" />
+      </a>
+      <a href="https://github.com/IlCandeDEV/dyntick" target="_blank" rel="noopener noreferrer">
+        <span className="button-label">GitHub</span><Icon name="arrow" width="15" height="15" />
+      </a>
+    </div>
   </footer>;
 }

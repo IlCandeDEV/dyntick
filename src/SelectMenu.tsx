@@ -18,9 +18,10 @@ type SelectMenuProps = Pick<NonClearableSelectorProps,
   "data-language"?: string;
 };
 
-export function SelectMenu({ icon, className, isLabelHidden = true, ...props }: SelectMenuProps) {
+export function SelectMenu({ icon, className, isLabelHidden = true, renderValue, ...props }: SelectMenuProps) {
   return <Selector {...props} hasClear={false} isLabelHidden={isLabelHidden}
     variant="secondary" size="sm" presentation={supportsAnchoredPopover ? "adaptive" : "bottom-sheet"} placement="below"
     startIcon={<Icon name={icon} width="17" height="17" />}
+    renderValue={(option) => <span className="button-label">{renderValue ? renderValue(option) : option.label}</span>}
     containerClassName={className ? `select-menu ${className}` : "select-menu"} controlClassName="select-trigger" />;
 }
