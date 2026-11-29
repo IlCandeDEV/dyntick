@@ -80,6 +80,10 @@ async function chooseOption(page: Page, label: string, option: string, scope: Pa
 async function showStudyPage(page: Page, target: StudyPage) {
   await page.locator(`#tab-${target}`).click();
   await page.waitForFunction(id => document.getElementById(`tab-${id}`)?.getAttribute("aria-selected") === "true", target);
+  await page.locator(`#panel-${target}`).evaluate(async (panel) => {
+    // Browser geometry must be measured after the incoming panel stops sliding.
+    await Promise.all(panel.getAnimations().map((animation) => animation.finished.catch(() => {})));
+  });
 }
 
 async function waitForLanguage(page: Page, language: string) {
@@ -239,9 +243,6 @@ async function verifyResponsiveCycle() {
       await showStudyPage(page, "pomodoro");
       const unit = sessions === 1 ? "session" : "sessions";
       await todayNote.getByText(`One full cycle consists of ${sessions} ${unit}.`, { exact: true }).waitFor();
-      // The panel slides in at fractional coordinates. Measure its settled touch targets.
-      await page.waitForFunction(() => document.querySelector("#panel-pomodoro")?.getAnimations()
-        .every((animation) => !animation.pending && animation.playState !== "running"));
       for (const width of [320, 390, 768, 1024, 1440]) {
         await page.setViewportSize({ width, height: 1050 });
         await page.waitForFunction(() => {
