@@ -533,7 +533,7 @@ try {
   await pauseClock.click();
   await page.getByRole("button", { name: "Resume", exact: true }).waitFor();
   await ready(page);
-  const timerStatus = page.locator(".timer-panel").getByRole("status");
+  const timerStatus = page.locator('.timer-panel > p[role="status"]');
   equal(await timerStatus.textContent(), "Timer paused");
   ok(await timerStatus.evaluate((status) => status.classList.contains("sr-only")), "Timer state is announced without a visible tag");
   const pausedMarker = await page.locator(".dial-marker").getAttribute("transform");
@@ -1532,7 +1532,7 @@ try {
     .filter({ hasText: "Current academic year" }).waitFor();
   deepEqual((await snapshot()).sessionMonths, beforeRestore.sessionMonths, "Restore updates only the Settings draft until saved");
   const savePreferencesButton = page.getByRole("button", { name: "Save preferences", exact: true });
-  const saveFeedback = page.locator(".settings-footer").getByRole("status");
+  const saveFeedback = page.locator('.settings-footer .settings-save-feedback[role="status"]');
   let releaseSave!: () => void;
   const saveGate = new Promise<void>((resolve) => { releaseSave = resolve; });
   await page.route("**/api/action", async (route) => {
