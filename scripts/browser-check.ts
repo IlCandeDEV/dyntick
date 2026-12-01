@@ -823,18 +823,24 @@ try {
   // they never ship in product data and never overwrite the server's current session.
   const entries: Record<string, { id: string; completedAt: number; minutes: number }> = {};
   const today = new Date();
+  const previewMonth = new Date(today.getFullYear(), today.getMonth() - 1, 1, 12);
   for (let index = 0; index < 8; index++) {
     const id = `browser-cycle-focus-${index}`;
     entries[id] = { id, completedAt: today.getTime(), minutes: 1 };
   }
   for (let offset = 1; offset <= 180; offset++) {
     if (offset % 7 === 0 || offset % 4 === 1) continue;
-    const firstSessionHour = 8 + (offset * 7) % 10;
-    const completedAt = new Date(today.getFullYear(), today.getMonth(), today.getDate() - offset, firstSessionHour).getTime();
+    const firstSessionHour = 8 + (offset * 5) % 7;
+    const studyDay = new Date(today.getFullYear(), today.getMonth(), today.getDate() - offset, firstSessionHour);
+    const isPreviewMonth = studyDay.getFullYear() === previewMonth.getFullYear() &&
+      studyDay.getMonth() === previewMonth.getMonth();
+    let completedAt = studyDay.getTime();
     for (let index = 0; index < 1 + offset % 4; index++) {
       const id = `browser-calendar-${offset}-${index}`;
-      const laterStudyBlock = index >= 2 && offset % 3 === 0 ? 120 : 0;
-      entries[id] = { id, completedAt: completedAt + (index * 30 + laterStudyBlock) * 60_000, minutes: 25 };
+      const minutes = isPreviewMonth ? 42 + (offset * 13 + index * 7) % 35 : 25;
+      const breakMinutes = index === 0 ? 0 : index === 2 && offset % 3 === 0 ? 125 : 5;
+      completedAt += (breakMinutes + minutes) * 60_000;
+      entries[id] = { id, completedAt, minutes };
     }
   }
   for (let offset = 200; offset <= 204; offset++) {
@@ -1236,7 +1242,6 @@ try {
     }), "Future days match the fill and border for past days without activity");
   }
   // Use the last full month in the README preview, even early in a new month.
-  const previewMonth = new Date(today.getFullYear(), today.getMonth() - 1, 1, 12);
   const previewYear = previewMonth.getFullYear();
   const monthFormat = new Intl.DateTimeFormat("en-US", { month: "long" });
   if (previewYear >= FIRST_ACTIVITY_YEAR) {
@@ -1245,6 +1250,10 @@ try {
     await timeTracking.locator(".time-tracking-bar").nth(5).waitFor();
     await focusHours.locator(".focus-hours-bar").nth(5).waitFor();
   }
+  await page.evaluate(async () => {
+    window.scrollTo({ top: 0, behavior: "instant" });
+    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+  });
   await page.screenshot({ path: `${output}/history-desktop-dark.png`, fullPage: true, animations: "disabled" });
   if (previewYear >= FIRST_ACTIVITY_YEAR) {
     if (previewYear !== today.getFullYear()) await chooseOption(page, "Activity year", String(today.getFullYear()));
