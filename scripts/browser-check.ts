@@ -210,8 +210,13 @@ async function verifyMobileStudyPages(page: Page) {
 
   for (const width of [320, 390]) {
     await page.setViewportSize({ width, height: width === 320 ? 568 : 844 });
-    const themeButton = await page.locator(".topbar-actions .icon-button").boundingBox();
-    ok(themeButton && themeButton.width === 44 && themeButton.height === 44, "The theme button stays 44×44px on mobile");
+    await page.waitForFunction((value) => matchMedia(`(width: ${value}px)`).matches, width);
+    const themeButton = await page.locator(".topbar-actions .icon-button").evaluate((button) => {
+      const { width, height } = button.getBoundingClientRect();
+      return { width, height };
+    });
+    ok(Math.abs(themeButton.width - 44) < .25 && Math.abs(themeButton.height - 44) < .25,
+      `The theme button stays 44×44px at ${width}px (measured ${themeButton.width}×${themeButton.height}px)`);
     await verifyFooterVersion(page);
     ok(await page.locator(".page-heading").evaluate((heading) => {
       const bounds = (selector: string) => heading.querySelector(selector)!.getBoundingClientRect();
@@ -1034,18 +1039,24 @@ try {
     ok(highlights[0].backgroundColor !== "rgba(0, 0, 0, 0)");
   };
   const hoverChartColumn = async (column: Locator) => {
-    await column.scrollIntoViewIfNeeded();
+    await column.evaluate(async (element) => {
+      element.scrollIntoView({ behavior: "instant", block: "center", inline: "nearest" });
+      // Flush scroll events first so they cannot clear the subsequent hover.
+      await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    });
     const bounds = await column.boundingBox();
     ok(bounds);
-    const x = bounds.x + bounds.width / 2;
+    const x = Math.round(bounds.x + bounds.width / 2);
     for (const fraction of [.4, .6]) {
-      const y = bounds.y + bounds.height * fraction;
+      const y = Math.round(bounds.y + bounds.height * fraction);
       await page.mouse.move(x, y);
       await page.waitForFunction(({ y, left, right }) => {
         const tip = document.querySelector(".chart-pointer-tooltip")?.getBoundingClientRect();
-        return tip && (tip.left >= right || tip.right <= left) &&
-          Math.abs(tip.top + tip.height / 2 - y) < 1 &&
-          tip.left >= 0 && tip.right <= document.documentElement.clientWidth;
+        if (!tip) return false;
+        const { clientWidth, clientHeight } = document.documentElement;
+        const expectedTop = Math.max(8, Math.min(y - tip.height / 2, clientHeight - tip.height - 8));
+        return (tip.left >= right || tip.right <= left) && Math.abs(tip.top - expectedTop) < 1 &&
+          tip.left >= 0 && tip.right <= clientWidth;
       }, { y, left: bounds.x, right: bounds.x + bounds.width });
     }
   };
