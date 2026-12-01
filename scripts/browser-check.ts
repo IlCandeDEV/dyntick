@@ -462,7 +462,8 @@ try {
   // to exercise the actual 1.x -> 2.0 migration, including completion during an absence.
   const desktop = await browser.newContext({ viewport: { width: 1440, height: 1024 }, colorScheme: "light", locale: "it-IT", timezoneId: "Europe/Rome" });
   observe(desktop);
-  await desktop.route("**/api/latest-release", (route) => route.fulfill({ json: { version: "2.8.0" } }));
+  const latestReleaseRoute = "**/api/latest-release";
+  await desktop.route(latestReleaseRoute, (route) => route.fulfill({ json: { version: "2.8.0" } }));
   await desktop.addInitScript((origin) => {
     if (location.origin !== origin) return;
     if (localStorage.getItem("browser-legacy-seeded")) return;
@@ -513,8 +514,18 @@ try {
   await verifyFooterVersion(page);
   await verifyResponsiveCycle();
   await action({ type: "preferences", patch: { longBreakInterval: 4, focusMinutes: 25, shortBreakMinutes: 5, longBreakMinutes: 15, theme: "light" } });
-  await page.reload();
+  // Keep the mock for the footer assertion, then use live release data for the previews.
+  await desktop.unroute(latestReleaseRoute);
+  await page.bringToFront();
+  const latestReleaseUrl = new URL("/api/latest-release", base).href;
+  const [latestReleaseResponse] = await Promise.all([
+    page.waitForResponse((response) => response.url() === latestReleaseUrl),
+    page.reload(),
+  ]);
+  ok(latestReleaseResponse.ok(), "The live release lookup responds before taking screenshots");
+  const { version: latestRelease } = await latestReleaseResponse.json() as { version: string | null };
   await ready(page);
+  await page.locator(".site-footer-latest").filter({ hasText: latestRelease ? `v${latestRelease}` : "—" }).waitFor();
   await showStudyPage(page, "pomodoro");
   await page.screenshot({ path: `${output}/desktop-light.png`, fullPage: true, animations: "disabled" });
   await page.getByRole("button", { name: "Switch to dark theme", exact: true }).click();
