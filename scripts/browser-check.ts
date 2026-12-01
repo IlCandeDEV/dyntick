@@ -617,7 +617,7 @@ try {
     return settings.width === 1136 && Math.abs(settings.left - topbar.left) < 1;
   }), "Settings use the shared 1136px desktop width");
   deepEqual(await page.locator(".settings-category > h3").allTextContents(), ["General", "Pomodoro", "Activity", "Planning"]);
-  await page.locator('.settings-fieldset .study-card-note svg[data-icon="info"]').waitFor();
+  await page.locator('.duration-note svg[data-icon="info"]').waitFor();
   await page.getByRole("region", { name: "General", exact: true }).getByRole("combobox", { name: "Appearance" }).waitFor();
   await page.getByRole("region", { name: "Pomodoro", exact: true }).locator('input[name="focusMinutes"]').waitFor();
   const pomodoroSettings = page.getByRole("region", { name: "Pomodoro", exact: true });
