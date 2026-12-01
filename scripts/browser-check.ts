@@ -1703,7 +1703,11 @@ try {
   for (const duration of [shortDuration, longDuration]) {
     const field = duration.locator("..");
     await focusDuration.focus();
-    await field.click();
+    await field.scrollIntoViewIfNeeded();
+    const bounds = await field.boundingBox();
+    ok(bounds, "The linked break field is visible even while its input is disabled");
+    // Playwright's click on a label descendant waits for its linked control to be enabled.
+    await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
     ok(await focusDuration.evaluate(input => input === document.activeElement), "A click on a linked break field leaves focus alone");
     await verifySwitchFeedback(field);
   }
