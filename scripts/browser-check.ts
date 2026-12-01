@@ -91,6 +91,35 @@ async function waitForLanguage(page: Page, language: string) {
   await ready(page);
 }
 
+async function verifySoftSwitches(switches: Locator) {
+  ok(await switches.evaluateAll(inputs => inputs.length > 0 && inputs.every(input => {
+    const track = input.parentElement?.querySelector(".astryx-switch");
+    const thumb = track?.querySelector(".astryx-switch-thumb");
+    if (!track || !thumb) return false;
+    const trackPaint = getComputedStyle(track);
+    const thumbPaint = getComputedStyle(thumb);
+    return trackPaint.borderRadius === "999px" && trackPaint.boxShadow.includes("inset") &&
+      thumbPaint.borderRadius === "999px" && thumbPaint.backgroundImage.startsWith("linear-gradient(");
+  })), "Astryx switches use the shared recessed track and raised thumb");
+}
+
+async function verifySwitchFeedback(surface: Locator) {
+  ok(await surface.evaluate((element) => {
+    const track = element.closest("fieldset")!.querySelector(".astryx-switch")!;
+    const previous = track.getAnimations();
+    const press = new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerType: "mouse" });
+    element.dispatchEvent(press);
+    return getComputedStyle(element.querySelector("input, button")!).pointerEvents === "none" && press.defaultPrevented &&
+      track.getAnimations().some(animation => {
+        if (previous.includes(animation) || !(animation.effect instanceof KeyframeEffect)) return false;
+        const frames = animation.effect.getKeyframes();
+        const angles = frames.map(frame => Number.parseFloat(String(frame.rotate)));
+        return frames.some(frame => typeof frame.translate === "string") &&
+          angles.some(angle => angle > 0) && angles.some(angle => angle < 0);
+      });
+  }), "Pressing a locked control shakes its switch clockwise and counterclockwise");
+}
+
 function countdownSeconds(text: string | null) {
   const [minutes, seconds] = (text ?? "0:0").split(":").map(Number);
   return minutes * 60 + seconds;
@@ -269,8 +298,9 @@ async function verifyResponsiveCycle() {
             const modes = row.querySelector(".mode-selector")!.getBoundingClientRect();
             const sound = row.querySelector(".sound-button")!.getBoundingClientRect();
             return modes.left >= bounds.left && modes.right <= sound.left && sound.right <= bounds.right
+              && modes.height === 50 && sound.height === 50
               && Math.abs((sound.top + sound.bottom) / 2 - (modes.top + modes.bottom) / 2) < 1;
-          }), `The sound toggle sits beside the timer modes at ${width}px`);
+          }), `The 50px sound toggle sits beside the 50px timer modes at ${width}px`);
           ok(await page.locator(".timer-colon").evaluate((colon) => {
             const before = colon.previousElementSibling!.getBoundingClientRect();
             const after = colon.nextElementSibling!.getBoundingClientRect();
@@ -327,7 +357,7 @@ async function verifyResponsiveCycle() {
       const { width, height } = button.getBoundingClientRect();
       const sound = getComputedStyle(button);
       const secondary = getComputedStyle(reset);
-      return width === 44 && height === 44 &&
+      return width === 50 && height === 50 &&
         ["background-color", "border-top-color", "border-radius", "box-shadow"].every((property) =>
           sound.getPropertyValue(property) === secondary.getPropertyValue(property));
     }), "The sound toggle matches the secondary icon buttons");
@@ -590,6 +620,31 @@ try {
   await page.locator('.settings-fieldset .study-card-note svg[data-icon="info"]').waitFor();
   await page.getByRole("region", { name: "General", exact: true }).getByRole("combobox", { name: "Appearance" }).waitFor();
   await page.getByRole("region", { name: "Pomodoro", exact: true }).locator('input[name="focusMinutes"]').waitFor();
+  const pomodoroSettings = page.getByRole("region", { name: "Pomodoro", exact: true });
+  const intervalBounds = await pomodoroSettings.locator('input[name="longBreakInterval"]').boundingBox();
+  ok(intervalBounds && intervalBounds.width === 165 && intervalBounds.height === 45, "The long break interval input measures 165 × 45 px");
+  ok(await pomodoroSettings.evaluate((section) => {
+    const [proportion, sound] = [...section.querySelectorAll('[role="switch"]')].map(control => control.getBoundingClientRect());
+    const durations = section.querySelector(".duration-fields")!.getBoundingClientRect();
+    return proportion.right < sound.left && Math.abs(proportion.top - sound.top) < 1 && proportion.bottom < durations.top;
+  }), "Keep time proportion aligns with the sound toggle above the durations");
+  await verifySoftSwitches(pomodoroSettings.getByRole("switch"));
+  const soundSwitch = pomodoroSettings.getByRole("switch", { name: "Sound at the end of each interval", exact: true });
+  const soundWasOn = await soundSwitch.isChecked();
+  if (soundWasOn) await soundSwitch.click();
+  const soundPreview = pomodoroSettings.locator(".sound-preview");
+  const previewButton = soundPreview.getByRole("button", { name: "Preview sound", exact: true });
+  equal(await previewButton.getAttribute("type"), "button");
+  await pomodoroSettings.getByText("Your device’s system volume controls how loud alerts and previews play.", { exact: true }).waitFor();
+  ok(await previewButton.isDisabled(), "Sound preview is unavailable while sound is off");
+  await soundPreview.click();
+  equal(await soundSwitch.isChecked(), false);
+  await verifySwitchFeedback(soundPreview);
+  await soundSwitch.click();
+  ok(await previewButton.isEnabled(), "Turning sound on enables a preview");
+  ok(await previewButton.evaluate(button => getComputedStyle(button).borderTopWidth === "1px" && button.getBoundingClientRect().height >= 44),
+    "Preview sound uses the same bordered button style as the other Settings actions");
+  if (!soundWasOn) await soundSwitch.click();
   await page.getByRole("region", { name: "Planning", exact: true }).getByRole("combobox", { name: "Credit system" }).waitFor();
   await page.getByRole("region", { name: "Planning", exact: true }).locator('.select-trigger svg[data-icon="graduation-cap"]').waitFor();
   const planningSettings = page.getByRole("region", { name: "Planning", exact: true });
@@ -780,7 +835,7 @@ try {
   }
   for (let index = 0; index < 12; index++) {
     const id = `browser-history-day-${index}`;
-    entries[id] = { id, completedAt: new Date(recordYear, 0, 18, 8, index * 20).getTime(), minutes: 20 };
+    entries[id] = { id, completedAt: new Date(recordYear, 0, 18, 8, index * 25).getTime(), minutes: 20 };
   }
   const populated = await post("/api/import", { requestId: crypto.randomUUID(), activity: { version: 1, entries } });
   equal(populated.preferences.longBreakInterval, 4);
@@ -903,8 +958,9 @@ try {
   }), "The minute ranges are arranged in one horizontal row on desktop");
   await legendSummary.press("Enter");
   await legendRanges.waitFor({ state: "hidden" });
-  const timeTracking = page.getByRole("region", { name: "Time tracking", exact: true });
-  equal(await timeTracking.locator(".time-tracking-selection").count(), 0);
+  const timeTracking = page.getByRole("region", { name: "Daily focus trends", exact: true });
+  const chartTooltip = page.locator(".chart-pointer-tooltip");
+  equal(await chartTooltip.count(), 0);
   const expectedTracking = await page.evaluate((activity) => {
     const date = new Date();
     const month = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
@@ -916,6 +972,98 @@ try {
   const trackedDays = timeTracking.locator("[data-tracking-day]");
   const todayTracking = timeTracking.locator(`[data-tracking-day="${expectedTracking.day}"][data-minutes="${expectedTracking.minutes}"]`);
   await todayTracking.waitFor();
+  const focusHours = timeTracking.getByRole("region", { name: "Study patterns by time of day", exact: true });
+  const timelineDays = focusHours.locator("[data-focus-day]");
+  equal(await timelineDays.count(), expectedTracking.day);
+  deepEqual(await focusHours.locator(".focus-hours-scale span").allTextContents(),
+    ["24:00", "18:00", "12:00", "06:00", "00:00"]);
+  equal(await focusHours.locator(".focus-hours-guides span").count(), 5);
+  ok(await focusHours.locator(".focus-hours-guides span").evaluateAll(guides =>
+    guides.every((guide) => getComputedStyle(guide).borderBlockStartStyle === "solid")), "The timeline uses solid gridlines");
+  await focusHours.getByText("Typical study hours", { exact: true }).waitFor();
+  await focusHours.locator(".focus-hours-note").filter({ hasText: "50% inside the band" }).waitFor();
+  ok(await focusHours.locator(".focus-hours-band").evaluate((band) => {
+    const style = getComputedStyle(band);
+    return style.borderBlockStartStyle === "dashed" && style.borderBlockEndStyle === "dashed" &&
+      band.getBoundingClientRect().width === band.parentElement!.getBoundingClientRect().width;
+  }), "The typical study band spans the plot between dashed guides");
+  deepEqual(await focusHours.locator(".focus-hours-axis span").allTextContents(),
+    await timeTracking.locator(".time-tracking-dates span").allTextContents(), "Both charts use the same day labels");
+  ok(await timeTracking.evaluate((card) => {
+    const daily = card.querySelector(".time-tracking-plot")!.getBoundingClientRect();
+    const timeline = card.querySelector(".focus-hours-plot")!.getBoundingClientRect();
+    const centers = (selector: string) => Array.from(card.querySelectorAll(selector), (element) => {
+      const bounds = element.getBoundingClientRect();
+      return bounds.left + bounds.width / 2;
+    });
+    const aligned = (left: string, right: string) => {
+      const a = centers(left);
+      const b = centers(right);
+      return a.length === b.length && a.every((x, index) => Math.abs(x - b[index]) < 1);
+    };
+    return Math.abs(daily.width - timeline.width) < 1 && Math.abs(daily.height - timeline.height) < 1 &&
+      aligned(".time-tracking-columns > *", ".focus-hours-columns > *") &&
+      aligned(".time-tracking-dates > span", ".focus-hours-axis > span");
+  }), "The plots are the same size and their day columns and labels line up");
+  ok(await focusHours.locator(".focus-hours-bar").evaluateAll((bars) => bars.length > 0 && bars.every((bar) => {
+    const start = Number(bar.getAttribute("data-start-minute"));
+    const end = Number(bar.getAttribute("data-end-minute"));
+    const column = bar.parentElement!.getBoundingClientRect();
+    const bounds = bar.getBoundingClientRect();
+    return end > start &&
+      Math.abs(bounds.bottom - (column.bottom - column.height * start / 1440)) < 1 &&
+      Math.abs(bounds.height - Math.max(2, column.height * (end - start) / 1440)) < 1;
+  })), "Floating bars start at their local time and span the focus interval");
+  const verifySharedDayHighlight = async (day: number) => {
+    await timeTracking.locator(`[data-tracking-day="${day}"][data-highlighted="true"]`).waitFor();
+    await focusHours.locator(`[data-focus-day="${day}"][data-highlighted="true"]`).waitFor();
+    const highlights = await timeTracking.locator('[data-highlighted="true"]').evaluateAll(async (columns) => {
+      await Promise.all(columns.flatMap((column) => column.getAnimations()
+        .map((animation) => animation.finished.catch(() => {}))));
+      return columns.map((column) => {
+        const { backgroundColor, borderRadius } = getComputedStyle(column);
+        return { backgroundColor, borderRadius };
+      });
+    });
+    equal(highlights.length, 2);
+    deepEqual(highlights[0], highlights[1]);
+    equal(highlights[0].borderRadius, "0px");
+    ok(highlights[0].backgroundColor !== "rgba(0, 0, 0, 0)");
+  };
+  const hoverChartColumn = async (column: Locator) => {
+    await column.scrollIntoViewIfNeeded();
+    const bounds = await column.boundingBox();
+    ok(bounds);
+    const x = bounds.x + bounds.width / 2;
+    for (const fraction of [.4, .6]) {
+      const y = bounds.y + bounds.height * fraction;
+      await page.mouse.move(x, y);
+      await page.waitForFunction(({ y, left, right }) => {
+        const tip = document.querySelector(".chart-pointer-tooltip")?.getBoundingClientRect();
+        return tip && (tip.left >= right || tip.right <= left) &&
+          Math.abs(tip.top + tip.height / 2 - y) < 1 &&
+          tip.left >= 0 && tip.right <= document.documentElement.clientWidth;
+      }, { y, left: bounds.x, right: bounds.x + bounds.width });
+    }
+  };
+  await hoverChartColumn(trackedDays.first());
+  await verifySharedDayHighlight(1);
+  await chartTooltip.locator("span").filter({ hasText: /\d.* min/ }).waitFor();
+  await hoverChartColumn(timelineDays.last());
+  await verifySharedDayHighlight(expectedTracking.day);
+  const floatingBar = timelineDays.last().locator(".focus-hours-bar").first();
+  await floatingBar.hover();
+  await chartTooltip.waitFor();
+  equal(await chartTooltip.locator("span").count(), 0, "The timeline tooltip shows only the date");
+  ok(await floatingBar.getAttribute("title"), "The bar still exposes its time range");
+  await page.mouse.move(0, 0);
+  await timeTracking.and(page.locator('[data-hovering-day="false"]')).waitFor();
+  await chartTooltip.waitFor({ state: "hidden" });
+  if (expectedTracking.day > 1) {
+    await timelineDays.last().press("ArrowLeft");
+    equal(await timelineDays.nth(expectedTracking.day - 2).getAttribute("aria-pressed"), "true");
+    equal(await page.locator("#tab-activity").getAttribute("aria-selected"), "true");
+  }
   const verifyTrackingColors = async () => {
     equal(await timeTracking.locator(".time-tracking-lines path").count(), 2, "The average has a single outline");
     ok(await todayTracking.locator(".time-tracking-bar").evaluate((bar) => {
@@ -958,6 +1106,7 @@ try {
   await chooseOption(page, "Tracking month", "February", timeTracking);
   equal(await timeTracking.getAttribute("data-month"), `${nextActivityYear}-02`);
   equal(await trackedDays.count(), 0);
+  await focusHours.getByText("No recorded focus time this month.", { exact: true }).waitFor();
   await chooseOption(page, "Activity year", String(recordYear));
   if (recordYear === today.getFullYear() && today.getMonth() !== 0) {
     await chooseOption(page, "Tracking month", "January", timeTracking);
@@ -967,6 +1116,14 @@ try {
   equal(await timeTracking.getAttribute("data-month"), `${recordYear}-01`);
   equal(await trackedDays.count(), 31);
   await timeTracking.locator('[data-tracking-day="15"][data-minutes="50"]').waitFor();
+  const legacyBlock = focusHours.locator('[data-focus-day="18"] .focus-hours-bar');
+  await legacyBlock.and(page.locator('[data-start-minute="460"][data-end-minute="755"]')).waitFor();
+  equal(await legacyBlock.count(), 1, "Short gaps form one continuous study block");
+  ok(await legacyBlock.evaluate((bar) => {
+    const key = bar.closest(".focus-hours")!.querySelector(".time-tracking-key-bars")!;
+    return bar.childElementCount === 0 && getComputedStyle(bar).backgroundColor === getComputedStyle(key).backgroundColor;
+  }), "The continuous study block has one fill that matches the legend");
+  await timeTracking.locator('[data-tracking-day="18"][data-minutes="240"]').waitFor();
   await chooseOption(page, "Tracking month", "February", timeTracking);
   equal(await timeTracking.getAttribute("data-month"), `${recordYear}-02`);
   equal(await trackedDays.count(), new Date(recordYear, 2, 0).getDate());
@@ -988,7 +1145,10 @@ try {
     return filled.width >= 15 && filled.width === empty.width && filled.height === empty.height &&
       style.backgroundClip === "border-box" && Number.parseFloat(style.outlineOffset) <= -Number.parseFloat(style.outlineWidth);
   }), "Filled and empty cells share the same footprint, including the selection outline");
-  const dayDetails = page.getByTestId("activity-day-details");
+  const historySection = page.getByRole("region", { name: "History", exact: true });
+  const historyHeading = historySection.getByRole("heading", { name: "History", exact: true });
+  equal(await historyHeading.evaluate((heading) => heading.getBoundingClientRect().height), 29);
+  const dayDetails = historySection.getByTestId("activity-day-details");
   equal(await dayDetails.evaluate((details) => getComputedStyle(details).borderTopWidth), "0px");
   await dayDetails.locator(".day-summary p").filter({ hasText: /2 sessions.*50 min/ }).waitFor();
   ok(await dayDetails.evaluate((details) => {
@@ -1079,9 +1239,12 @@ try {
   await chooseOption(second, "Activity year", String(today.getFullYear()));
   equal(Object.keys((await snapshot()).activity.entries).length, Object.keys(populated.activity.entries).length);
   ok(await second.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth));
-  const mobileTracking = second.getByRole("region", { name: "Time tracking", exact: true });
+  const mobileTracking = second.getByRole("region", { name: "Daily focus trends", exact: true });
   await mobileTracking.locator(`[data-tracking-day="${expectedTracking.day}"]`).tap();
   equal(await mobileTracking.locator(`[data-tracking-day="${expectedTracking.day}"]`).getAttribute("aria-pressed"), "true");
+  const mobileFocusDay = mobileTracking.locator(`[data-focus-day="${expectedTracking.day}"]`);
+  await mobileFocusDay.tap();
+  equal(await mobileFocusDay.getAttribute("aria-pressed"), "true");
   await second.screenshot({ path: `${output}/history-mobile-dark.png`, fullPage: true, animations: "disabled" });
 
   // Move an exam with a desktop drag, then assign it on the narrow second device.
@@ -1352,6 +1515,7 @@ try {
   await mobileCompleted.getByRole("button", { name: examName }).tap();
   const completionSwitch = mobileEditor.getByRole("switch", { name: "Mark exam as completed", exact: true });
   equal(await completionSwitch.isChecked(), true);
+  await verifySoftSwitches(completionSwitch);
   await completionSwitch.tap();
   equal(await completionSwitch.isChecked(), false);
   await mobileEditor.getByRole("button", { name: "Save exam", exact: true }).tap();
@@ -1473,11 +1637,64 @@ try {
   await second.getByRole("button", { name: "Pause timer", exact: true }).waitFor();
   await second.getByRole("button", { name: "Pause timer", exact: true }).click();
   await page.getByRole("button", { name: "Resume", exact: true }).waitFor();
-  // Save an activity year through Settings, then check that a reload and a second device use it.
+  // Save the opening years, display formats and timer proportions through Settings.
   await action({ type: "preferences", patch: { ...DEFAULT_PREFERENCES, dateFormat: "mdy" } });
   await showStudyPage(page, "settings");
   await ready(page);
+  const keepTimeProportion = page.getByRole("switch", { name: "Keep time proportion", exact: true });
+  await page.locator(".duration-note").getByText("Keep time proportion scales both breaks when you change Focus.", { exact: false }).waitFor();
+  ok((await keepTimeProportion.getAttribute("aria-describedby"))?.split(" ").includes("timer-proportion-hint"));
+  const proportionTrack = page.locator(".duration-proportions-setting .astryx-switch");
+  const trackStyle = () => proportionTrack.evaluate(async (track) => {
+    await Promise.all(track.getAnimations({ subtree: true }).map(animation => animation.finished.catch(() => {})));
+    const trackPaint = getComputedStyle(track);
+    const thumb = track.querySelector(".astryx-switch-thumb")!;
+    const thumbPaint = getComputedStyle(thumb);
+    return {
+      trackColor: trackPaint.backgroundColor,
+      trackRadius: trackPaint.borderRadius,
+      trackShadow: trackPaint.boxShadow,
+      thumbColor: thumbPaint.backgroundColor,
+      thumbRadius: thumbPaint.borderRadius,
+      thumbHighlight: thumbPaint.backgroundImage,
+      thumbLeft: thumb.getBoundingClientRect().left - track.getBoundingClientRect().left,
+      thumbTransition: thumbPaint.transitionProperty,
+      thumbDuration: thumbPaint.transitionDuration,
+    };
+  });
+  const focusDuration = page.locator('input[name="focusMinutes"]');
+  const shortDuration = page.locator('input[name="shortBreakMinutes"]');
+  const longDuration = page.locator('input[name="longBreakMinutes"]');
+  equal(await keepTimeProportion.isChecked(), false);
+  await page.mouse.move(0, 0);
+  const proportionOff = await trackStyle();
+  await keepTimeProportion.click();
+  await page.mouse.move(0, 0);
+  const proportionOn = await trackStyle();
+  ok(proportionOff.trackColor !== proportionOn.trackColor, "The recessed track takes on a tint when enabled");
+  ok(proportionOff.thumbColor !== proportionOn.thumbColor && proportionOn.thumbLeft > proportionOff.thumbLeft,
+    "The proportion thumb changes fill and slides to the other position");
+  ok([proportionOff, proportionOn].every(paint => paint.trackRadius === "999px" && paint.thumbRadius === "999px" &&
+    paint.trackShadow.includes("inset") && paint.thumbHighlight.startsWith("linear-gradient(") &&
+    paint.thumbDuration === "0.32s" && paint.thumbTransition.includes("background-color")),
+    "The capsule and raised thumb use the same soft styling in both positions");
+  await focusDuration.fill("45");
+  equal(await shortDuration.inputValue(), "9");
+  equal(await longDuration.inputValue(), "27");
+  equal(await shortDuration.isDisabled(), true);
+  equal(await longDuration.isDisabled(), true);
+  await focusDuration.press("Tab");
+  ok(await page.locator('input[name="longBreakInterval"]').evaluate(input => input === document.activeElement),
+    "Tab skips both linked break fields");
+  for (const duration of [shortDuration, longDuration]) {
+    const field = duration.locator("..");
+    await focusDuration.focus();
+    await field.click();
+    ok(await focusDuration.evaluate(input => input === document.activeElement), "A click on a linked break field leaves focus alone");
+    await verifySwitchFeedback(field);
+  }
   await chooseOption(page, "Date format", "Asian (yyyy/mm/dd)");
+  await chooseOption(page, "Hour format", "12-hour AM/PM");
   await chooseOption(page, "Default activity year", String(recordYear));
   const preferredPlanningYear = `${planningYear + 1}–${planningYear + 2}`;
   await chooseOption(page, "Default planning year", preferredPlanningYear);
@@ -1488,9 +1705,13 @@ try {
   await page.waitForFunction((revision) =>
     Number(document.querySelector<HTMLElement>(".app-shell")?.dataset.revision) > revision, beforeYearSave.revision);
   await ready(page);
-  equal((await snapshot()).preferences.activityYear, recordYear);
-  equal((await snapshot()).preferences.planningYear, planningYear + 1);
-  equal((await snapshot()).preferences.dateFormat, "ymd");
+  const savedPreferences = (await snapshot()).preferences;
+  equal(savedPreferences.activityYear, recordYear);
+  equal(savedPreferences.planningYear, planningYear + 1);
+  equal(savedPreferences.dateFormat, "ymd");
+  equal(savedPreferences.hourFormat, "12h");
+  deepEqual(savedPreferences.durationProportions, { focusMinutes: 25, shortBreakMinutes: 5, longBreakMinutes: 15 });
+  deepEqual([savedPreferences.focusMinutes, savedPreferences.shortBreakMinutes, savedPreferences.longBreakMinutes], [45, 9, 27]);
   await showStudyPage(page, "planning");
   await yearPicker.filter({ hasText: preferredPlanningYear }).waitFor();
   await chooseOption(page, "Academic year", currentAcademicYear);
@@ -1507,12 +1728,33 @@ try {
   await streakDates.nth(1).waitFor();
   ok(await streakDates.evaluateAll(dates => dates.every(date =>
     date.textContent === date.getAttribute("datetime")!.replaceAll("-", "/"))), "The longest streak uses the saved Asian date format");
+  if (recordYear === today.getFullYear() && today.getMonth() !== 0) {
+    await chooseOption(page, "Tracking month", "January", timeTracking);
+  }
+  const hourLabels = focusHours.locator(".focus-hours-scale span");
+  await hourLabels.last().waitFor();
+  deepEqual((await hourLabels.allTextContents()).map(label => label.replace(/\s+/gu, " ").toUpperCase()),
+    ["12:00 AM", "6:00 PM", "12:00 PM", "6:00 AM", "12:00 AM"], "Activity uses the saved hour format after reload");
+  ok(await timeTracking.evaluate((card) => {
+    const daily = card.querySelector(".time-tracking-area")!.getBoundingClientRect();
+    const timeline = card.querySelector(".focus-hours-area")!.getBoundingClientRect();
+    return Math.abs(daily.left - timeline.left) < 1 && Math.abs(daily.right - timeline.right) < 1;
+  }), "The charts stay aligned with AM/PM labels");
   await showStudyPage(second, "activity");
   await ready(second);
   await second.getByRole("combobox", { name: "Activity year", exact: true }).filter({ hasText: String(recordYear) }).waitFor();
 
   // Restore the current year along with the other Settings defaults.
   await showStudyPage(page, "settings");
+  equal(await keepTimeProportion.isChecked(), true);
+  equal(await shortDuration.inputValue(), "9");
+  equal(await longDuration.inputValue(), "27");
+  await keepTimeProportion.click();
+  await shortDuration.fill("7");
+  await longDuration.fill("12");
+  await focusDuration.fill("35");
+  equal(await shortDuration.inputValue(), "7");
+  equal(await longDuration.inputValue(), "12");
   const beforeRestore = await snapshot();
   await examPeriods.getByText("Dec–Feb", { exact: true }).waitFor();
   const restoreDefaults = page.getByRole("button", { name: "Hold to restore defaults", exact: true });
@@ -1525,6 +1767,7 @@ try {
   await verifyHoldFeedbackCleared(restoreDefaults);
   await page.mouse.up();
   await page.getByRole("combobox", { name: "Date format", exact: true }).filter({ hasText: "European (dd/mm/yyyy)" }).waitFor();
+  await page.getByRole("combobox", { name: "Hour format", exact: true }).filter({ hasText: "24-hour" }).waitFor();
   await page.getByRole("combobox", { name: "Default activity year", exact: true }).filter({ hasText: "Current year" }).waitFor();
   await planningSettings.getByRole("combobox", { name: "Default planning year", exact: true })
     .filter({ hasText: "Current academic year" }).waitFor();
@@ -1556,6 +1799,8 @@ try {
   const afterRestore = await snapshot();
   deepEqual(afterRestore.sessionMonths, DEFAULT_SESSION_MONTHS);
   equal(afterRestore.preferences.dateFormat, "dmy");
+  equal(afterRestore.preferences.hourFormat, "24h");
+  equal(afterRestore.preferences.durationProportions, null);
   equal(afterRestore.preferences.activityYear, null);
   equal(afterRestore.preferences.planningYear, null);
   deepEqual(afterRestore.timer, beforeRestore.timer, "Saving defaults preserves the paused timer");

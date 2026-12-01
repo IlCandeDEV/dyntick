@@ -5,7 +5,11 @@ import { HoldActionButton } from "./HoldActionButton.tsx";
 import { Icon } from "./Icons.tsx";
 import { SelectMenu } from "./SelectMenu.tsx";
 import { parsePreferences } from "./storage.ts";
-import { DEFAULT_PREFERENCES, isActivityYear, MAX_CYCLE_SESSIONS, type Preferences } from "./timer.ts";
+import { useSwitchFeedback } from "./useSwitchFeedback.ts";
+import {
+  DEFAULT_PREFERENCES, HOUR_FORMATS, isActivityYear, isHourFormat, isTimerMinutes,
+  MAX_CYCLE_SESSIONS, MAX_TIMER_MINUTES, sameTimerDurations, scaleBreakDurations, TIMER_DURATION_KEYS, type Preferences, type TimerDurations,
+} from "./timer.ts";
 import { messagesFor, type Messages } from "./i18n.ts";
 import {
   CREDIT_SYSTEMS, DATE_FORMATS, DEFAULT_SESSION_MONTHS, EXAM_MONTHS, EXAM_SESSIONS, formatAcademicYear, formatSessionMonths, isCreditSystem, isDateFormat, isPlanningYear, type ExamMonth, type ExamSession, type MonthLabel,
@@ -101,10 +105,15 @@ function SessionMonthsEditor({ session, months, labels, copy, disabled, status, 
 export function SettingsPage({ preferences, activityYears, planningYears, sessionMonths, monthLabels, active, status,
   onSave, onSessionMonthsChange, onPreviewSound, disabled = false }: Props) {
   const form = useRef<HTMLFormElement>(null);
+  const proportionFeedback = useSwitchFeedback();
+  const soundFeedback = useSwitchFeedback();
+  const savedProportions = useRef(preferences.durationProportions);
+  const [durationProportions, setDurationProportions] = useState(preferences.durationProportions);
   const [sound, setSound] = useState(preferences.soundEnabled);
   const [theme, setTheme] = useState(preferences.theme);
   const [creditSystem, setCreditSystem] = useState(preferences.creditSystem);
   const [dateFormat, setDateFormat] = useState(preferences.dateFormat);
+  const [hourFormat, setHourFormat] = useState(preferences.hourFormat);
   const [activityYear, setActivityYear] = useState(preferences.activityYear);
   const [planningYear, setPlanningYear] = useState(preferences.planningYear);
   const [soundUnavailable, setSoundUnavailable] = useState(false);
@@ -121,10 +130,16 @@ export function SettingsPage({ preferences, activityYears, planningYears, sessio
   const dismissMonths = useCallback(() => setMonthSession(null), []);
   const clearSaveFeedback = () => setSaveFeedback("idle");
 
+  useEffect(() => {
+    if (sameTimerDurations(savedProportions.current, preferences.durationProportions)) return;
+    savedProportions.current = preferences.durationProportions;
+    setDurationProportions(preferences.durationProportions);
+  }, [preferences.durationProportions]);
   useEffect(() => setSound(preferences.soundEnabled), [preferences.soundEnabled]);
   useEffect(() => setTheme(preferences.theme), [preferences.theme]);
   useEffect(() => setCreditSystem(preferences.creditSystem), [preferences.creditSystem]);
   useEffect(() => setDateFormat(preferences.dateFormat), [preferences.dateFormat]);
+  useEffect(() => setHourFormat(preferences.hourFormat), [preferences.hourFormat]);
   useEffect(() => setActivityYear(preferences.activityYear), [preferences.activityYear]);
   useEffect(() => setPlanningYear(preferences.planningYear), [preferences.planningYear]);
   useEffect(() => { if (!active) dismissMonths(); }, [active, dismissMonths]);
@@ -143,6 +158,35 @@ export function SettingsPage({ preferences, activityYears, planningYears, sessio
     }
   }, [sessionMonths, sessionMonthsDraft]);
 
+  const updateBreakInputs = (focusMinutes: number, baseline: TimerDurations) => {
+    if (!isTimerMinutes(focusMinutes)) return;
+    for (const [name, minutes] of Object.entries(scaleBreakDurations(focusMinutes, baseline))) {
+      const input = form.current?.elements.namedItem(name);
+      if (input instanceof HTMLInputElement) input.value = String(minutes);
+    }
+  };
+
+  const changeDurationProportions = (enabled: boolean) => {
+    clearSaveFeedback();
+    proportionFeedback.cancel();
+    if (!enabled) {
+      setDurationProportions(null);
+      return;
+    }
+    const data = new FormData(form.current ?? undefined);
+    const duration = (key: keyof TimerDurations) => {
+      const minutes = Number(data.get(key));
+      return isTimerMinutes(minutes) ? minutes : preferences[key];
+    };
+    const baseline = {
+      focusMinutes: duration("focusMinutes"),
+      shortBreakMinutes: duration("shortBreakMinutes"),
+      longBreakMinutes: duration("longBreakMinutes"),
+    };
+    updateBreakInputs(baseline.focusMinutes, baseline);
+    setDurationProportions(baseline);
+  };
+
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (disabled || saving) return;
@@ -151,13 +195,18 @@ export function SettingsPage({ preferences, activityYears, planningYears, sessio
     const saved = await onSave(parsePreferences(JSON.stringify({
       ...preferences,
       focusMinutes: Number(data.get("focusMinutes")),
-      shortBreakMinutes: Number(data.get("shortBreakMinutes")),
-      longBreakMinutes: Number(data.get("longBreakMinutes")),
+      // Linked breaks are calculated from Focus and the proportions.
+      ...(!durationProportions && {
+        shortBreakMinutes: Number(data.get("shortBreakMinutes")),
+        longBreakMinutes: Number(data.get("longBreakMinutes")),
+      }),
       longBreakInterval: Number(data.get("longBreakInterval")),
+      durationProportions,
       soundEnabled: sound,
       theme,
       creditSystem,
       dateFormat,
+      hourFormat,
       activityYear,
       planningYear,
     })), sessionMonthsDraft ?? undefined);
@@ -168,16 +217,18 @@ export function SettingsPage({ preferences, activityYears, planningYears, sessio
     const element = form.current;
     if (!element) return;
     clearSaveFeedback();
-    for (const key of ["focusMinutes", "shortBreakMinutes", "longBreakMinutes", "longBreakInterval"] as const) {
+    for (const key of [...TIMER_DURATION_KEYS, "longBreakInterval"] as const) {
       const input = element.elements.namedItem(key);
       if (input instanceof HTMLInputElement) {
         input.value = String(DEFAULT_PREFERENCES[key]);
       }
     }
+    setDurationProportions(DEFAULT_PREFERENCES.durationProportions);
     setSound(DEFAULT_PREFERENCES.soundEnabled);
     setTheme(DEFAULT_PREFERENCES.theme);
     setCreditSystem(DEFAULT_PREFERENCES.creditSystem);
     setDateFormat(DEFAULT_PREFERENCES.dateFormat);
+    setHourFormat(DEFAULT_PREFERENCES.hourFormat);
     setActivityYear(DEFAULT_PREFERENCES.activityYear);
     setPlanningYear(DEFAULT_PREFERENCES.planningYear);
     setSoundUnavailable(false);
@@ -213,6 +264,14 @@ export function SettingsPage({ preferences, activityYears, planningYears, sessio
                     clearSaveFeedback();
                   }
                 }} />
+              <SelectMenu label={copy.hourFormatLabel} icon="timer" isLabelHidden={false} isDisabled={disabled} value={hourFormat}
+                options={HOUR_FORMATS.map((format) => ({ value: format, label: copy.hourFormatNames[format] }))}
+                onChange={(value) => {
+                  if (isHourFormat(value)) {
+                    setHourFormat(value);
+                    clearSaveFeedback();
+                  }
+                }} />
             </div>
           </section>
           <section className="settings-category" aria-labelledby="settings-pomodoro-title">
@@ -220,21 +279,31 @@ export function SettingsPage({ preferences, activityYears, planningYears, sessio
             <div className="settings-pomodoro-fields">
               <fieldset className="settings-fieldset" disabled={disabled}>
                 <legend>{copy.durationLegend}</legend>
+                <div ref={proportionFeedback.ref} className="duration-proportions-setting">
+                  <Switch label={copy.keepTimeProportion} value={durationProportions !== null} onChange={changeDurationProportions}
+                    labelPosition="start" labelSpacing="spread" width="100%" aria-describedby="timer-proportion-hint" />
+                </div>
                 <div className="duration-fields">
                   {([
                     ["focusMinutes", copy.modeLabels.focus],
                     ["shortBreakMinutes", copy.modeLabels.shortBreak],
                     ["longBreakMinutes", copy.modeLabels.longBreak],
-                  ] as const).map(([name, label]) => (
-                    <label className="field" key={name}>
-                      <span>{label}</span>
-                      <span className="number-field">
-                        <input type="number" name={name} min="1" max="180" step="1" required
-                          key={preferences[name]} defaultValue={preferences[name]} inputMode="numeric" />
-                        <span aria-hidden="true">min</span>
-                      </span>
-                    </label>
-                  ))}
+                  ] as const).map(([name, label]) => {
+                    const locked = durationProportions !== null && name !== "focusMinutes";
+                    return (
+                      <label className="field" key={name} {...proportionFeedback.lockedControlProps(locked && !disabled)}>
+                        <span>{label}</span>
+                        <span className="number-field">
+                          <input type="number" name={name} min="1" max={MAX_TIMER_MINUTES} step="1" required
+                            key={preferences[name]} defaultValue={preferences[name]} inputMode="numeric" disabled={locked}
+                            onChange={name === "focusMinutes" && durationProportions
+                              ? (event) => updateBreakInputs(event.currentTarget.valueAsNumber, durationProportions)
+                              : undefined} />
+                          <span aria-hidden="true">min</span>
+                        </span>
+                      </label>
+                    );
+                  })}
                 </div>
                 <label className="field interval-field">
                   <span>{copy.longBreakEvery}</span>
@@ -244,23 +313,31 @@ export function SettingsPage({ preferences, activityYears, planningYears, sessio
                     <span aria-hidden="true">{copy.sessionsUnit}</span>
                   </span>
                 </label>
-                <p className="study-card-note"><Icon name="info" width="16" height="16" />{copy.durationHint}</p>
+                <p className="study-card-note duration-note">
+                  <Icon name="info" width="16" height="16" />
+                  <span>{copy.durationHint} <span id="timer-proportion-hint">{copy.keepTimeProportionHint}</span></span>
+                </p>
               </fieldset>
               <fieldset className="settings-fieldset" disabled={disabled}>
                 <legend>{copy.soundLegend}</legend>
-                <div className="sound-setting">
+                <div ref={soundFeedback.ref} className="sound-setting">
                   <Switch label={copy.soundLabel} value={sound} onChange={(value) => {
+                    soundFeedback.cancel();
                     setSound(value);
                     clearSaveFeedback();
                   }}
                     labelPosition="start" labelSpacing="spread" width="100%" />
-                  <Button label={copy.previewSound} variant="ghost" size="sm" isDisabled={!sound}
-                    className="settings-secondary-action" icon={<Icon name="sound" width="16" height="16" />}
-                    onClick={async () => {
-                      const available = await onPreviewSound();
-                      setSoundUnavailable(!available);
-                    }} />
+                  <div className="sound-preview" {...soundFeedback.lockedControlProps(!sound && !disabled)}>
+                    <Button label={copy.previewSound} type="button" variant="secondary" size="sm" isDisabled={!sound || disabled}
+                      className="settings-secondary-action" icon={<Icon name="sound" width="16" height="16" />}
+                      onClick={async () => {
+                        if (!sound || disabled) return;
+                        const available = await onPreviewSound();
+                        setSoundUnavailable(!available);
+                      }} />
+                  </div>
                   <p className="field-hint" role="status">{soundUnavailable ? copy.soundUnavailable : ""}</p>
+                  <p className="study-card-note"><Icon name="info" width="16" height="16" /><span>{copy.soundVolumeHint}</span></p>
                 </div>
               </fieldset>
             </div>

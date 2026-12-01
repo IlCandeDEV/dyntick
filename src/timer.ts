@@ -4,12 +4,20 @@ export type Mode = "focus" | "shortBreak" | "longBreak";
 export type TimerStatus = "idle" | "running" | "paused" | "completed";
 export type ThemeMode = "system" | "light" | "dark";
 export const LANGUAGES = ["en", "it", "de", "es"] as const;
+export const HOUR_FORMATS = ["24h", "12h"] as const;
 export const MAX_CYCLE_SESSIONS = 6;
+export const MAX_TIMER_MINUTES = 180;
+export const TIMER_DURATION_KEYS = ["focusMinutes", "shortBreakMinutes", "longBreakMinutes"] as const;
 export const FIRST_ACTIVITY_YEAR = 2026;
 export type Language = typeof LANGUAGES[number];
+export type HourFormat = typeof HOUR_FORMATS[number];
 
 export function isLanguage(value: unknown): value is Language {
   return LANGUAGES.some((language) => language === value);
+}
+
+export function isHourFormat(value: unknown): value is HourFormat {
+  return HOUR_FORMATS.some((format) => format === value);
 }
 
 export function isActivityYear(value: unknown): value is number {
@@ -27,16 +35,35 @@ export interface CompletedBreak {
   afterFocus: number;
 }
 
-export interface Preferences {
-  focusMinutes: number;
-  shortBreakMinutes: number;
-  longBreakMinutes: number;
+export type TimerDurations = Record<typeof TIMER_DURATION_KEYS[number], number>;
+
+export function isTimerMinutes(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= MAX_TIMER_MINUTES;
+}
+
+export function isTimerDurations(value: unknown): value is TimerDurations {
+  return typeof value === "object" && value !== null && Object.keys(value).length === TIMER_DURATION_KEYS.length &&
+    TIMER_DURATION_KEYS.every((key) => Object.hasOwn(value, key) && isTimerMinutes((value as Record<string, unknown>)[key]));
+}
+
+export function sameTimerDurations(left: TimerDurations | null, right: TimerDurations | null): boolean {
+  return left === right || (left !== null && right !== null && TIMER_DURATION_KEYS.every((key) => left[key] === right[key]));
+}
+
+export function scaleBreakDurations(focusMinutes: number, baseline: TimerDurations) {
+  const scale = (minutes: number) => Math.min(MAX_TIMER_MINUTES, Math.max(1, Math.round(focusMinutes * minutes / baseline.focusMinutes)));
+  return { shortBreakMinutes: scale(baseline.shortBreakMinutes), longBreakMinutes: scale(baseline.longBreakMinutes) };
+}
+
+export interface Preferences extends TimerDurations {
   longBreakInterval: number;
+  durationProportions: TimerDurations | null;
   soundEnabled: boolean;
   theme: ThemeMode;
   language: Language;
   creditSystem: CreditSystem;
   dateFormat: DateFormat;
+  hourFormat: HourFormat;
   activityYear: number | null;
   planningYear: number | null;
 }
@@ -60,11 +87,13 @@ export const DEFAULT_PREFERENCES: Readonly<Preferences> = Object.freeze({
   shortBreakMinutes: 5,
   longBreakMinutes: 15,
   longBreakInterval: 4,
+  durationProportions: null,
   soundEnabled: true,
   theme: "system",
   language: "en",
   creditSystem: "CFU",
   dateFormat: "dmy",
+  hourFormat: "24h",
   activityYear: null,
   planningYear: null,
 });

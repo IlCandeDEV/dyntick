@@ -3,10 +3,15 @@ import {
   createTimer,
   DEFAULT_PREFERENCES,
   isActivityYear,
+  isHourFormat,
   isLanguage,
+  isTimerDurations,
+  isTimerMinutes,
   MAX_CYCLE_SESSIONS,
   MODES,
+  scaleBreakDurations,
   settleTimer,
+  TIMER_DURATION_KEYS,
   type CompletedBreak,
   type FocusCompletion,
   type Preferences,
@@ -35,8 +40,13 @@ export function parsePreferences(raw: string | null): Preferences {
   try {
     const value: unknown = raw ? JSON.parse(raw) : null;
     if (!record(value)) return defaults;
-    for (const key of ["focusMinutes", "shortBreakMinutes", "longBreakMinutes"] as const) {
-      if (integer(value[key], 1, 180)) defaults[key] = value[key];
+    for (const key of TIMER_DURATION_KEYS) {
+      const minutes = value[key];
+      if (isTimerMinutes(minutes)) defaults[key] = minutes;
+    }
+    if (isTimerDurations(value.durationProportions)) {
+      defaults.durationProportions = value.durationProportions;
+      Object.assign(defaults, scaleBreakDurations(defaults.focusMinutes, value.durationProportions));
     }
     // Older saved cycles may exceed the current limit; keep their other preferences.
     if (integer(value.longBreakInterval, 1, Number.MAX_SAFE_INTEGER)) {
@@ -49,6 +59,7 @@ export function parsePreferences(raw: string | null): Preferences {
     if (isLanguage(value.language)) defaults.language = value.language;
     if (isCreditSystem(value.creditSystem)) defaults.creditSystem = value.creditSystem;
     if (isDateFormat(value.dateFormat)) defaults.dateFormat = value.dateFormat;
+    if (isHourFormat(value.hourFormat)) defaults.hourFormat = value.hourFormat;
     if (isActivityYear(value.activityYear)) defaults.activityYear = value.activityYear;
     if (isPlanningYear(value.planningYear)) defaults.planningYear = value.planningYear;
   } catch { /* A damaged or older preference file must not prevent opening the app. */ }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { TimerAudio } from "./audio.ts";
-import { ACTIVITY_KEY, emptyActivity, parseActivity } from "./activity.ts";
+import { ACTIVITY_KEY, emptyActivity, parseActivity, type StudyTimeRange } from "./activity.ts";
 import {
   browserStorage,
   parsePreferences,
@@ -9,7 +9,7 @@ import {
   readStorage,
   TIMER_KEY,
 } from "./storage.ts";
-import { createTimer, DEFAULT_PREFERENCES, type Mode, type Preferences } from "./timer.ts";
+import { createTimer, DEFAULT_PREFERENCES, sameTimerDurations, type Mode, type Preferences } from "./timer.ts";
 import { DEFAULT_SESSION_MONTHS, type Exam, type PlanningAction, type SessionMonths } from "./planning.ts";
 import { newClientId, type Action, type Snapshot } from "./protocol.ts";
 
@@ -17,6 +17,7 @@ type Connection = "loading" | "online" | "offline";
 type PendingRequest = { path: string; body: Record<string, unknown> };
 
 const NO_EXAMS: readonly Exam[] = [];
+const NO_CYCLE_BREAKS: readonly StudyTimeRange[] = [];
 
 async function request(path: string, body?: Record<string, unknown>) {
   return fetch(path, {
@@ -205,9 +206,11 @@ export function usePomodoro() {
   const savePreferences = useCallback(async (next: Preferences, sessionMonths?: Readonly<SessionMonths>) => {
     const current = snapshotRef.current;
     if (!current) return false;
-    const patch = Object.fromEntries(Object.entries(next).filter(([key, value]) =>
+    const { durationProportions, ...otherPreferences } = next;
+    const patch = Object.fromEntries(Object.entries(otherPreferences).filter(([key, value]) =>
       value !== preferences[key as keyof Preferences]
     )) as Partial<Preferences>;
+    if (!sameTimerDurations(durationProportions, preferences.durationProportions)) patch.durationProportions = durationProportions;
     if (Object.keys(patch).length === 0 && !sessionMonths) return true;
     if (next.soundEnabled) void audioInstance().unlock();
     return perform({ type: "preferences", patch, sessionMonths });
@@ -233,6 +236,7 @@ export function usePomodoro() {
     revision: snapshot?.revision ?? -1,
     instanceId: snapshot?.instanceId,
     activity: snapshot?.activity ?? initialActivity.current,
+    cycleBreaks: snapshot?.cycleBreaks ?? NO_CYCLE_BREAKS,
     exams: snapshot?.exams ?? NO_EXAMS,
     sessionMonths: snapshot?.sessionMonths ?? DEFAULT_SESSION_MONTHS,
     connection, busy, conflict, ready,

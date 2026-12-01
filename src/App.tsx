@@ -162,10 +162,13 @@ export function App() {
   const cycleCount = Math.floor(todayActivity.sessions / preferences.longBreakInterval);
   const weekMinutes = weekFocusMinutes(days, new Date(now));
   const activityActive = activePage === "activity";
+  const maxBreakMinutes = Math.max(preferences.shortBreakMinutes, preferences.longBreakMinutes);
   const activityPage = useMemo(() => (
     <ActivityHistory active={activityActive} activity={pomodoro.activity} days={days} today={todayKey} yearChoices={activityYears}
-      preferredYear={preferences.activityYear} dateFormat={preferences.dateFormat} copy={copy} />
-  ), [activityActive, pomodoro.activity, days, todayKey, activityYears, preferences.activityYear, preferences.dateFormat, copy]);
+      cycleBreaks={pomodoro.cycleBreaks} maxBreakMinutes={maxBreakMinutes}
+      preferredYear={preferences.activityYear} dateFormat={preferences.dateFormat} hourFormat={preferences.hourFormat} copy={copy} />
+  ), [activityActive, pomodoro.activity, pomodoro.cycleBreaks, days, todayKey, activityYears, maxBreakMinutes,
+    preferences.activityYear, preferences.dateFormat, preferences.hourFormat, copy]);
   const date = headingDateFormat.format(now);
 
   const primaryLabel = isRunning ? copy.pause : timer.status === "paused" ? copy.resume

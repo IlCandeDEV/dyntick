@@ -1,12 +1,12 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync, chmodSync } from "node:fs";
 import { dirname } from "node:path";
-import { emptyActivity, mergeActivity, recordCompletion, type StudyActivity } from "../src/activity.ts";
+import { emptyActivity, mergeActivity, recordCompletion, type StudyActivity, type StudyTimeRange } from "../src/activity.ts";
 import { DEFAULT_SESSION_MONTHS, EXAM_SESSIONS, MAX_EXAM_CREDITS, type Exam, type ExamMonth, type ExamSession, type PlanningAction } from "../src/planning.ts";
 import type { Action, Snapshot } from "../src/protocol.ts";
 import { parsePreferences, parseTimer } from "../src/storage.ts";
 import {
-  createTimer, DEFAULT_PREFERENCES, FIRST_ACTIVITY_YEAR, pauseTimer, resetTimer, selectMode,
+  createTimer, DEFAULT_PREFERENCES, FIRST_ACTIVITY_YEAR, pauseTimer, resetTimer, scaleBreakDurations, selectMode,
   settleTimer, startTimer, updateDurations, type Preferences, type TimerState,
 } from "../src/timer.ts";
 
@@ -38,7 +38,7 @@ export class StudyDatabase {
       this.db.exec("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
       this.db.transaction(() => {
         const version = this.db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version;
-        if (version > 9) throw new Error("This database needs a newer version of Dyntick.");
+        if (version > 11) throw new Error("This database needs a newer version of Dyntick.");
         // Version 2 had a 12-credit CHECK constraint that SQLite cannot widen in place.
         if (version === 2) this.db.exec("ALTER TABLE exams RENAME TO exams_v2;");
         this.db.exec(`
@@ -54,6 +54,11 @@ export class StudyDatabase {
             id TEXT PRIMARY KEY,
             completed_at INTEGER NOT NULL,
             minutes INTEGER NOT NULL CHECK (minutes BETWEEN 1 AND 180)
+          );
+          CREATE TABLE IF NOT EXISTS cycle_breaks (
+            completion_id INTEGER PRIMARY KEY,
+            start_at INTEGER NOT NULL,
+            end_at INTEGER NOT NULL CHECK (end_at > start_at)
           );
           CREATE TABLE IF NOT EXISTS requests (
             id TEXT PRIMARY KEY,
@@ -109,7 +114,16 @@ export class StudyDatabase {
         if (version < 9) {
           this.db.exec(`
             UPDATE study_state SET preferences = json_insert(preferences, '$.planningYear', NULL);
-            PRAGMA user_version = 9;
+          `);
+        }
+        if (version < 10) {
+          this.db.query("UPDATE study_state SET preferences = json_insert(preferences, '$.hourFormat', ?)")
+            .run(DEFAULT_PREFERENCES.hourFormat);
+        }
+        if (version < 11) {
+          this.db.exec(`
+            UPDATE study_state SET preferences = json_insert(preferences, '$.durationProportions', NULL);
+            PRAGMA user_version = 11;
           `);
         }
         this.db.query("INSERT OR IGNORE INTO study_state (id, instance_id, preferences, timer) VALUES (1, ?, ?, ?)")
@@ -148,7 +162,12 @@ export class StudyDatabase {
     const row = this.row();
     const timer = JSON.parse(row.timer) as TimerState;
     const settled = settleTimer(timer, timestamp);
-    if (settled !== timer) this.save(row, settled, JSON.parse(row.preferences) as Preferences);
+    if (settled === timer) return;
+    if (timer.endAt !== null && (settled.completedBreaks?.length ?? 0) > (timer.completedBreaks?.length ?? 0)) {
+      this.db.query("INSERT INTO cycle_breaks (completion_id, start_at, end_at) VALUES (?, ?, ?)")
+        .run(settled.completionId, timer.endAt - timer.durationMs, timer.endAt);
+    }
+    this.save(row, settled, JSON.parse(row.preferences) as Preferences);
   }
 
   private snapshot(timestamp: number): Snapshot {
@@ -160,6 +179,7 @@ export class StudyDatabase {
     return { schemaVersion: 2, instanceId: row.instance_id, revision: row.revision,
       initialized: row.initialized === 1, serverNow: timestamp,
       preferences: JSON.parse(row.preferences), timer: JSON.parse(row.timer), activity: this.activity(),
+      cycleBreaks: this.db.query<StudyTimeRange, []>("SELECT start_at AS startAt, end_at AS endAt FROM cycle_breaks ORDER BY completion_id").all(),
       exams: this.db.query<ExamRow, []>(`SELECT id, name, academic_year AS academicYear, session, credits,
         exam_date AS examDate, completed FROM exams ORDER BY rowid`).all()
         .map(({ completed, ...exam }) => ({ ...exam, completed: completed === 1 })),
@@ -239,6 +259,9 @@ export class StudyDatabase {
         case "mode": timer = selectMode(timer, action.mode, preferences); break;
         case "preferences":
           preferences = { ...preferences, ...action.patch };
+          if (preferences.durationProportions) {
+            Object.assign(preferences, scaleBreakDurations(preferences.focusMinutes, preferences.durationProportions));
+          }
           timer = updateDurations(timer, preferences);
           if (action.sessionMonths) {
             for (const session of EXAM_SESSIONS) this.saveSessionMonths(session, action.sessionMonths[session]);

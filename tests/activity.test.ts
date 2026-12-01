@@ -2,7 +2,7 @@ import { test } from "bun:test";
 import { deepEqual, equal, notEqual, ok, strictEqual } from "node:assert/strict";
 import {
   ACTIVITY_KEY, activityCalendarYears, activityDays, activityLevel, bestStudyDay, calendarMonths, currentStudyStreak, emptyActivity,
-  focusAveragePath, localDayKey, longestStudyStreak, mergeActivity, monthlyFocus, monthlyStudyStats, parseActivity,
+  focusAveragePath, localDayKey, longestStudyStreak, mergeActivity, monthlyFocus, monthlyFocusTimeline, monthlyStudyStats, parseActivity,
   persistActivity, recordCompletion, sameActivity, serializeActivity, studyStreakMilestones,
 } from "../src/activity.ts";
 import { parseTimer, type StorageLike } from "../src/storage.ts";
@@ -189,6 +189,62 @@ test("time tracking sums daily study, includes zero days in the moving average, 
   deepEqual(future.minutes, []);
   deepEqual(future.averages, []);
   equal(future.record, 180);
+});
+
+test("the focus timeline places each session by local time and splits it across displayed days", () => {
+  const activity = emptyActivity();
+  for (const [id, date, minutes] of [
+    ["midnight", new Date(2026, 1, 1, 0, 10), 20],
+    ["crossing-hour", new Date(2026, 1, 5, 9, 15, 30), 40],
+    ["later-session", new Date(2026, 1, 5, 9, 50), 20],
+    ["exact-hour", new Date(2026, 1, 7, 11), 60],
+    ["previous-month", new Date(2026, 0, 31, 12), 25],
+    ["future-day", new Date(2026, 1, 9, 16), 180],
+  ] as const) activity.entries[id] = completion(id, date.getTime(), minutes);
+
+  const today = "2026-02-08";
+  const options = { cycleBreaks: [], maxBreakMinutes: 5 };
+  const february = monthlyFocusTimeline(activity, today, { year: 2026, month: 2 }, options);
+  const january = monthlyFocusTimeline(activity, today, { year: 2026, month: 1 }, options);
+  equal(february.days.length, 8);
+  deepEqual(february.days[0], [{ startMinute: 0, endMinute: 10 }]);
+  deepEqual(february.days[4], [
+    { startMinute: 515.5, endMinute: 555.5 },
+    { startMinute: 570, endMinute: 590 },
+  ]);
+  deepEqual(january.days[30].at(-1), { startMinute: 1430, endMinute: 1440 });
+  deepEqual(february.hourlyMinutes.flatMap((value, hour) => value ? [[hour, value]] : []),
+    [[0, 10], [8, 24.5], [9, 35.5], [10, 60]]);
+  deepEqual(february.typicalHours, { startMinute: 538, endMinute: 627.5 });
+  const future = monthlyFocusTimeline(activity, today, { year: 2026, month: 3 }, options);
+  deepEqual(future.days, []);
+  ok(future.hourlyMinutes.every((minutes) => minutes === 0));
+});
+
+test("the focus timeline joins study blocks through short and long breaks without crediting break minutes", () => {
+  const at = (day: number, hour: number, minute: number) => new Date(2026, 1, day, hour, minute).getTime();
+  const activity = emptyActivity();
+  activity.entries.first = completion("first", at(4, 10, 25), 25);
+  activity.entries.second = completion("second", at(4, 10, 56), 25);
+  activity.entries.separate = completion("separate", at(4, 11, 45), 25);
+  activity.entries.olderFirst = completion("olderFirst", at(3, 9, 25), 25);
+  activity.entries.olderSecond = completion("olderSecond", at(3, 10, 6), 25);
+  const cycleBreaks = [
+    { startAt: at(4, 10, 25), endAt: at(4, 10, 30) },
+    { startAt: at(4, 10, 56), endAt: at(4, 11, 11) },
+    { startAt: at(28, 23, 55), endAt: new Date(2026, 2, 1, 0, 10).getTime() },
+  ];
+  const options = { cycleBreaks, maxBreakMinutes: 15 };
+  const timeline = monthlyFocusTimeline(activity, "2026-03-01", { year: 2026, month: 2 }, options);
+  deepEqual(timeline.days[2], [{ startMinute: 540, endMinute: 606 }]);
+  deepEqual(timeline.days[3], [{ startMinute: 600, endMinute: 671 }, { startMinute: 680, endMinute: 705 }]);
+  equal(timeline.dailyFocusMinutes[3], 75);
+  equal(timeline.hourlyMinutes[10], 56);
+  deepEqual(timeline.days[27], [{ startMinute: 1435, endMinute: 1440 }]);
+  const nextMonth = monthlyFocusTimeline(activity, "2026-03-01", { year: 2026, month: 3 }, options);
+  deepEqual(nextMonth.days, [[{ startMinute: 0, endMinute: 10 }]]);
+  deepEqual(nextMonth.dailyFocusMinutes, [0]);
+  equal(nextMonth.typicalHours, null);
 });
 
 test("activity parsing recovers damaged data and validates each completion independently", () => {

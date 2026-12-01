@@ -10,5 +10,5 @@ jobs:
   verify:
     uses: ./.github/workflows/ci.yml
     with:
-      version: "3.1.0"
+      version: "3.2.0"
       resolve_lock: true

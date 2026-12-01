@@ -3,7 +3,7 @@ import { extname, relative, resolve } from "node:path";
 import { parseActivity } from "../src/activity.ts";
 import { EXAM_MONTHS, EXAM_SESSIONS, isCreditSystem, isDateFormat, isExamDate, isExamMonth, isExamSession, isPlanningYear, MAX_EXAM_CREDITS, MAX_EXAM_NAME_LENGTH, type ExamSession } from "../src/planning.ts";
 import type { Action } from "../src/protocol.ts";
-import { isActivityYear, isLanguage, MAX_CYCLE_SESSIONS, MODES, type Preferences } from "../src/timer.ts";
+import { isActivityYear, isHourFormat, isLanguage, isTimerDurations, isTimerMinutes, MAX_CYCLE_SESSIONS, MODES, type Preferences } from "../src/timer.ts";
 import { StateConflict, StudyDatabase } from "./db.ts";
 import { createLatestReleaseLookup, type ReleaseFetch } from "./releases.ts";
 
@@ -121,7 +121,7 @@ function actionFrom(value: unknown): Action {
     only(value, ["type", "patch", "sessionMonths"]);
     const patch = value.patch;
     only(patch, ["focusMinutes", "shortBreakMinutes", "longBreakMinutes", "longBreakInterval", "soundEnabled", "theme",
-      "language", "creditSystem", "dateFormat", "activityYear", "planningYear"]);
+      "language", "creditSystem", "dateFormat", "hourFormat", "activityYear", "planningYear", "durationProportions"]);
     for (const [key, next] of Object.entries(patch)) {
       const valid = key === "longBreakInterval" ? integer(next, 1, MAX_CYCLE_SESSIONS)
         : key === "soundEnabled" ? typeof next === "boolean"
@@ -129,9 +129,11 @@ function actionFrom(value: unknown): Action {
         : key === "language" ? isLanguage(next)
         : key === "creditSystem" ? isCreditSystem(next)
         : key === "dateFormat" ? isDateFormat(next)
+        : key === "hourFormat" ? isHourFormat(next)
         : key === "activityYear" ? next === null || isActivityYear(next)
         : key === "planningYear" ? next === null || isPlanningYear(next)
-        : integer(next, 1, 180);
+        : key === "durationProportions" ? next === null || isTimerDurations(next)
+        : isTimerMinutes(next);
       if (!valid) throw new HttpError(400, "invalid_preferences");
     }
     const action: Extract<Action, { type: "preferences" }> = { type: "preferences", patch: patch as Partial<Preferences> };

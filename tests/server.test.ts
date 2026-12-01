@@ -162,6 +162,7 @@ test("a long break follows the configured number of completed sessions and start
   await f.apply({ type: "preferences", patch: { longBreakInterval: 2 } });
   let nextStart = start;
   const breaks = [];
+  const cycleBreaks: Snapshot["cycleBreaks"] = [];
   for (let index = 0; index < 2; index++) {
     f.setTime(nextStart);
     const focus = await f.apply({ type: "start" });
@@ -173,12 +174,15 @@ test("a long break follows the configured number of completed sessions and start
     const pause = await f.apply({ type: "start" });
     equal(pause.timer.mode, index === 0 ? "shortBreak" : "longBreak");
     equal(pause.timer.durationMs, (index === 0 ? 5 : 15) * 60_000);
+    deepEqual(pause.cycleBreaks, cycleBreaks);
+    cycleBreaks.push({ startAt: focus.timer.endAt!, endAt: pause.timer.endAt! });
     f.setTime(pause.timer.endAt!);
     breaks.push({ mode: pause.timer.mode, afterFocus: index + 1 });
     f.reopen();
     const completed = await f.state();
     equal(completed.timer.status, "completed");
     deepEqual(completed.timer.completedBreaks, breaks);
+    deepEqual(completed.cycleBreaks, cycleBreaks);
     equal(Object.keys(completed.activity.entries).length, index + 1, "Breaks never add study activity");
     nextStart = pause.timer.endAt! + 1;
   }
@@ -187,6 +191,7 @@ test("a long break follows the configured number of completed sessions and start
   equal(nextCycle.timer.mode, "focus");
   equal(nextCycle.timer.completedFocuses, 0);
   deepEqual(nextCycle.timer.completedBreaks, []);
+  deepEqual(nextCycle.cycleBreaks, cycleBreaks);
 });
 
 test("language, theme and future durations preserve running and paused sessions", async () => {
@@ -406,6 +411,52 @@ test("an existing installation defaults to European dates and preserves its exam
     deepEqual(saved.exams, [{ ...exam, completed: false }]);
     deepEqual(saved.timer, running.timer);
   }
+});
+
+test("the hour format migrates to 24-hour time and persists without changing a running timer", async () => {
+  const f = fixture();
+  const { timer } = await f.apply({ type: "start" });
+  const database = new Database(join(f.directory, "dyntick.sqlite"));
+  database.exec("UPDATE study_state SET preferences = json_remove(preferences, '$.hourFormat'); PRAGMA user_version = 9;");
+  database.close();
+  f.reopen();
+
+  const migrated = await f.state();
+  equal(migrated.preferences.hourFormat, "24h");
+  deepEqual(migrated.timer, timer);
+  equal((await f.action({ type: "preferences", patch: { hourFormat: "invalid" } })).status, 400);
+  for (const hourFormat of ["12h", "24h"]) {
+    await f.apply({ type: "preferences", patch: { hourFormat } });
+    f.reopen();
+    const saved = await f.state();
+    deepEqual(saved.preferences, { ...migrated.preferences, hourFormat });
+    deepEqual(saved.timer, timer);
+  }
+});
+
+test("timer proportions persist without rounding drift or interrupting a running timer", async () => {
+  const f = fixture();
+  const { timer } = await f.apply({ type: "start" });
+  const database = new Database(join(f.directory, "dyntick.sqlite"));
+  database.exec("UPDATE study_state SET preferences = json_remove(preferences, '$.durationProportions'); PRAGMA user_version = 10;");
+  database.close();
+  f.reopen();
+  equal((await f.state()).preferences.durationProportions, null);
+
+  const durationProportions = { focusMinutes: 25, shortBreakMinutes: 5, longBreakMinutes: 15 };
+  equal((await f.action({ type: "preferences", patch: { durationProportions: { ...durationProportions, focusMinutes: 0 } } })).status, 400);
+  await f.apply({ type: "preferences", patch: { durationProportions } });
+  for (const [focusMinutes, shortBreakMinutes, longBreakMinutes] of [[45, 9, 27], [1, 1, 1], [25, 5, 15]]) {
+    await f.apply({ type: "preferences", patch: { focusMinutes } });
+    f.reopen();
+    const saved = await f.state();
+    deepEqual(saved.preferences, { ...DEFAULT_PREFERENCES, focusMinutes, shortBreakMinutes, longBreakMinutes, durationProportions });
+    deepEqual(saved.timer, timer);
+  }
+
+  const unlocked = await f.apply({ type: "preferences", patch: { durationProportions: null, focusMinutes: 45, shortBreakMinutes: 7, longBreakMinutes: 12 } });
+  deepEqual(unlocked.preferences, { ...DEFAULT_PREFERENCES, focusMinutes: 45, shortBreakMinutes: 7, longBreakMinutes: 12 });
+  deepEqual(unlocked.timer, timer);
 });
 
 test("the default activity year migrates, persists and can be cleared without interrupting the timer", async () => {

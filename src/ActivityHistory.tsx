@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
-import { ACTIVITY_MINUTE_LEVELS, activityLevel, calendarMonths, currentStudyStreak, localDayKey, longestStudyStreak, type ActivityDay, type StudyActivity } from "./activity.ts";
+import { ACTIVITY_MINUTE_LEVELS, activityLevel, calendarMonths, currentStudyStreak, localDayKey, longestStudyStreak, type ActivityDay, type StudyActivity, type StudyTimeRange } from "./activity.ts";
 import type { Messages } from "./i18n.ts";
 import { Icon } from "./Icons.tsx";
 import type { DateFormat } from "./planning.ts";
@@ -7,7 +7,7 @@ import { SelectMenu } from "./SelectMenu.tsx";
 import { StreakCard } from "./StreakCard.tsx";
 import { StudyStats } from "./StudyStats.tsx";
 import { TimeTracking } from "./TimeTracking.tsx";
-import { FIRST_ACTIVITY_YEAR, isActivityYear } from "./timer.ts";
+import { FIRST_ACTIVITY_YEAR, isActivityYear, type HourFormat } from "./timer.ts";
 
 export function weekFocusMinutes(days: Record<string, ActivityDay>, now: Date): number {
   const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
@@ -20,7 +20,8 @@ export function weekFocusMinutes(days: Record<string, ActivityDay>, now: Date): 
   return total;
 }
 
-export function ActivityHistory({ active, activity, days, today, preferredYear, yearChoices, dateFormat, copy }: {
+export function ActivityHistory({ active, activity, days, today, preferredYear, yearChoices, dateFormat, hourFormat,
+  cycleBreaks, maxBreakMinutes, copy }: {
   active: boolean;
   activity: StudyActivity;
   days: Record<string, ActivityDay>;
@@ -28,6 +29,9 @@ export function ActivityHistory({ active, activity, days, today, preferredYear, 
   preferredYear: number | null;
   yearChoices: readonly number[];
   dateFormat: DateFormat;
+  hourFormat: HourFormat;
+  cycleBreaks: readonly StudyTimeRange[];
+  maxBreakMinutes: number;
   copy: Messages;
 }) {
   const currentYear = Number(today.split("-")[0]);
@@ -144,26 +148,30 @@ export function ActivityHistory({ active, activity, days, today, preferredYear, 
           </div>
         </details>
       </div>
-      {!futureYear && <div className="activity-day-details" data-testid="activity-day-details" aria-live="polite" aria-atomic="true">
-        <div className="day-summary">
-          <h3>{fullDateFormat.format(selectedDate)}</h3>
-          <p>{copy.sessionsCount(day.sessions)}<span>·</span>{day.minutes} min</p>
+      {!futureYear && <section aria-labelledby="activity-history-title">
+        <h3 id="activity-history-title" className="activity-history-title">{copy.historyTitle}</h3>
+        <div className="activity-day-details" data-testid="activity-day-details" aria-live="polite" aria-atomic="true">
+          <div className="day-summary">
+            <h4>{fullDateFormat.format(selectedDate)}</h4>
+            <p>{copy.sessionsCount(day.sessions)}<span>·</span>{day.minutes} min</p>
+          </div>
+          {records.length === 0 ? <p className="day-empty">{copy.dayEmpty}</p> : <ol key={selected} className="day-records" role="list">
+            {records.map((entry) => <li key={entry.id}>
+              <span className="day-record-dot" aria-hidden="true" />
+              <span className="day-record-label">{copy.activityFocusSession}</span>
+              <span className="day-record-divider" aria-hidden="true" />
+              <strong>{entry.minutes} min</strong>
+            </li>)}
+          </ol>}
         </div>
-        {records.length === 0 ? <p className="day-empty">{copy.dayEmpty}</p> : <ol key={selected} className="day-records" role="list">
-          {records.map((entry) => <li key={entry.id}>
-            <span className="day-record-dot" aria-hidden="true" />
-            <span className="day-record-label">{copy.activityFocusSession}</span>
-            <span className="day-record-divider" aria-hidden="true" />
-            <strong>{entry.minutes} min</strong>
-          </li>)}
-        </ol>}
-      </div>}
+      </section>}
       <p className="activity-card-note"><Icon name="info" width="14" height="14" />{copy.historyLocal}</p>
     </section>
     <div className="activity-summary-cards">
       <StudyStats days={days} today={today} year={year} dateFormat={dateFormat} longestStreak={longestStreak} copy={copy} />
       <StreakCard active={active} streak={streak} longestStreak={longestStreak?.days ?? 0} earnedToday={streakEarnedToday} copy={copy.streak} />
     </div>
-    <TimeTracking key={year} year={year} days={days} today={today} copy={copy} />
+    <TimeTracking key={year} active={active} year={year} days={days} activity={activity} today={today} hourFormat={hourFormat}
+      cycleBreaks={cycleBreaks} maxBreakMinutes={maxBreakMinutes} copy={copy} />
   </>;
 }

@@ -235,6 +235,111 @@ export function monthlyFocus(days: Record<string, ActivityDay>, today: string, p
   return { first, monthKey, daysInMonth, minutes, averages, record };
 }
 
+export interface FocusInterval {
+  startMinute: number;
+  endMinute: number;
+}
+
+export interface StudyTimeRange {
+  startAt: number;
+  endAt: number;
+}
+
+function focusTimePercentile(minuteWeights: readonly number[], target: number): number {
+  let total = 0;
+  for (const [minute, weight] of minuteWeights.entries()) {
+    total += weight;
+    if (weight > 0 && total >= target) return minute + 1 - (total - target) / weight;
+  }
+  return minuteWeights.length;
+}
+
+export function monthlyFocusTimeline(activity: StudyActivity, today: string, period: { year: number; month: number },
+  { cycleBreaks, maxBreakMinutes }: { cycleBreaks: readonly StudyTimeRange[]; maxBreakMinutes: number }) {
+  const { first, elapsedDays } = monthActivity({}, today, period);
+  const days: FocusInterval[][] = Array.from(elapsedDays, () => []);
+  const minuteMs = 60_000;
+  const maxGap = (maxBreakMinutes + 1) * minuteMs;
+  const hourlyMs = Array<number>(24).fill(0);
+  const dailyMs = Array<number>(days.length).fill(0);
+  const minuteWeights = Array<number>(24 * 60).fill(0);
+  const year = first.getFullYear();
+  const month = first.getMonth();
+  const startAt = new Date(year, month, 1).getTime();
+  const endAt = new Date(year, month, days.length + 1).getTime();
+  const nearMonth = (start: number, end: number) => start < endAt + maxGap && end > startAt - maxGap &&
+    localDayKey(new Date(end)) <= today;
+
+  // Clip to the displayed month and split at midnight and local clock changes.
+  const forEachMinute = (range: StudyTimeRange, visit: (day: number, hour: number, startMinute: number,
+    endMinute: number, elapsedMs: number) => void) => {
+    const limit = Math.min(range.endAt, endAt);
+    let cursor = Math.max(range.startAt, startAt);
+    while (cursor < limit) {
+      const date = new Date(cursor);
+      const day = date.getDate() - 1;
+      const hour = date.getHours();
+      const wallMinute = hour * 60 + date.getMinutes();
+      const startMinute = wallMinute + (cursor % minuteMs) / minuteMs;
+      const boundary = (Math.floor(cursor / minuteMs) + 1) * minuteMs;
+      const end = Math.min(limit, boundary);
+      const endMinute = wallMinute + (end === boundary ? 1 : (end % minuteMs) / minuteMs);
+      visit(day, hour, startMinute, endMinute, end - cursor);
+      cursor = end;
+    }
+  };
+
+  const ranges = cycleBreaks.filter((range) => nearMonth(range.startAt, range.endAt))
+    .map((range) => ({ ...range, isBreak: true }));
+  for (const { completedAt, minutes } of Object.values(activity.entries)) {
+    const range = { startAt: completedAt - minutes * minuteMs, endAt: completedAt };
+    if (!nearMonth(range.startAt, range.endAt)) continue;
+    ranges.push({ ...range, isBreak: false });
+    forEachMinute(range, (day, hour, startMinute, _end, elapsedMs) => {
+      hourlyMs[hour] += elapsedMs;
+      dailyMs[day] += elapsedMs;
+      minuteWeights[Math.floor(startMinute)] += elapsedMs;
+    });
+  }
+
+  // History recorded before break tracking only has focus times. Join nearby
+  // intervals using the configured break lengths and a minute to start the timer.
+  ranges.sort((a, b) => a.startAt - b.startAt);
+  const blocks: typeof ranges = [];
+  for (const range of ranges) {
+    const block = blocks.at(-1);
+    const gap = block?.isBreak || range.isBreak ? minuteMs : maxGap;
+    if (!block || range.startAt > block.endAt + gap) {
+      blocks.push({ ...range });
+    } else if (range.endAt > block.endAt) {
+      block.endAt = range.endAt;
+      block.isBreak = range.isBreak;
+    }
+  }
+
+  for (const block of blocks) {
+    let fragment: FocusInterval | undefined;
+    let fragmentDay = -1;
+    forEachMinute(block, (day, _hour, startMinute, endMinute) => {
+      if (fragment && fragmentDay === day && fragment.endMinute === startMinute) {
+        fragment.endMinute = endMinute;
+      } else {
+        fragment = { startMinute, endMinute };
+        fragmentDay = day;
+        days[day].push(fragment);
+      }
+    });
+  }
+
+  for (const intervals of days) intervals.sort((a, b) => a.startMinute - b.startMinute || a.endMinute - b.endMinute);
+  const totalFocusMs = dailyMs.reduce((total, milliseconds) => total + milliseconds, 0);
+  const typicalHours = totalFocusMs ? {
+    startMinute: focusTimePercentile(minuteWeights, totalFocusMs / 4),
+    endMinute: focusTimePercentile(minuteWeights, totalFocusMs * 3 / 4),
+  } : null;
+  return { days, typicalHours, hourlyMinutes: hourlyMs.map((ms) => ms / minuteMs), dailyFocusMinutes: dailyMs.map((ms) => ms / minuteMs) };
+}
+
 export function focusAveragePath(values: readonly number[], axisMax: number): string {
   if (values.length === 0) return "";
   const levels = values.map((value) => 100 * (1 - value / axisMax));
