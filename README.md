@@ -24,7 +24,6 @@ At some point I thought that maybe other people would take advantage of this too
 
 *Activity · Dark theme · Dyntick 3.2.0*
 
-The previews were captured from the verified build with sample data.
 
 You can find old version preview screenshots in [this folder](docs/screenshots).
 
@@ -74,8 +73,6 @@ You can find old version preview screenshots in [this folder](docs/screenshots).
 - Reset settings to default
 - Keyboard controls for faster switch between tabs (vim style)
 - Automatic theme switch based on your pc mode
-
-
 
 
 
@@ -170,11 +167,6 @@ DYNTICK_VERSION=2.0.0 docker compose up -d --build --wait
 ```
 
 
-Stop Dyntick with:
-
-```sh
-docker compose down
-```
 
 
 ## How to Backup the database
@@ -206,8 +198,19 @@ To restore, keep Dyntick stopped while replacing its database files in the data 
 Browser storage is tied to its original address. If the address or port has already changed, reopen the old address with the new application to import that browser's data. Dyntick cannot recover browser data that has been cleared or read storage from another device remotely.
 
 
+## Uninstall 
+
+You can uninstall Dyntick at any moment with:
+
+```sh
+docker compose down
+```
+
+then delete the folder.
 
 ## Project inspect
+
+If you want to inspect the source code, here's a quick reference:
 
 | Area | Source |
 | --- | --- |
