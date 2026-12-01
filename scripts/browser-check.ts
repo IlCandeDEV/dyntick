@@ -833,9 +833,10 @@ try {
     const recordId = `browser-record-${index}`;
     entries[recordId] = { id: recordId, completedAt: new Date(recordYear, 0, 20, 12, index * 30).getTime(), minutes: 180 };
   }
+  const historyMorning = await page.evaluate((year) => new Date(year, 0, 18, 8).getTime(), recordYear);
   for (let index = 0; index < 12; index++) {
     const id = `browser-history-day-${index}`;
-    entries[id] = { id, completedAt: new Date(recordYear, 0, 18, 8, index * 25).getTime(), minutes: 20 };
+    entries[id] = { id, completedAt: historyMorning + index * 25 * 60_000, minutes: 20 };
   }
   const populated = await post("/api/import", { requestId: crypto.randomUUID(), activity: { version: 1, entries } });
   equal(populated.preferences.longBreakInterval, 4);
