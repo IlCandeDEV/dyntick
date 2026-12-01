@@ -829,10 +829,12 @@ try {
   }
   for (let offset = 1; offset <= 180; offset++) {
     if (offset % 7 === 0 || offset % 4 === 1) continue;
-    const completedAt = new Date(today.getFullYear(), today.getMonth(), today.getDate() - offset, 12).getTime();
+    const firstSessionHour = 8 + (offset * 7) % 10;
+    const completedAt = new Date(today.getFullYear(), today.getMonth(), today.getDate() - offset, firstSessionHour).getTime();
     for (let index = 0; index < 1 + offset % 4; index++) {
       const id = `browser-calendar-${offset}-${index}`;
-      entries[id] = { id, completedAt: completedAt + index * 30 * 60_000, minutes: 25 };
+      const laterStudyBlock = index >= 2 && offset % 3 === 0 ? 120 : 0;
+      entries[id] = { id, completedAt: completedAt + (index * 30 + laterStudyBlock) * 60_000, minutes: 25 };
     }
   }
   for (let offset = 200; offset <= 204; offset++) {
@@ -1233,7 +1235,21 @@ try {
         futureStyle.backgroundColor === emptyStyle.backgroundColor;
     }), "Future days match the fill and border for past days without activity");
   }
+  // Use the last full month in the README preview, even early in a new month.
+  const previewMonth = new Date(today.getFullYear(), today.getMonth() - 1, 1, 12);
+  const previewYear = previewMonth.getFullYear();
+  const monthFormat = new Intl.DateTimeFormat("en-US", { month: "long" });
+  if (previewYear >= FIRST_ACTIVITY_YEAR) {
+    if (previewYear !== today.getFullYear()) await chooseOption(page, "Activity year", String(previewYear));
+    await chooseOption(page, "Tracking month", monthFormat.format(previewMonth), timeTracking);
+    await timeTracking.locator(".time-tracking-bar").nth(5).waitFor();
+    await focusHours.locator(".focus-hours-bar").nth(5).waitFor();
+  }
   await page.screenshot({ path: `${output}/history-desktop-dark.png`, fullPage: true, animations: "disabled" });
+  if (previewYear >= FIRST_ACTIVITY_YEAR) {
+    if (previewYear !== today.getFullYear()) await chooseOption(page, "Activity year", String(today.getFullYear()));
+    await chooseOption(page, "Tracking month", monthFormat.format(today), timeTracking);
+  }
   await showStudyPage(second, "activity");
   await second.getByRole("heading", { name: "Study activity", exact: true }).waitFor();
   await chooseOption(second, "Activity year", String(recordYear));
