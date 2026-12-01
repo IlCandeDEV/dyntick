@@ -1,5 +1,5 @@
 // Runs only on a GitHub runner against the real production container and SQLite volume.
-import { deepEqual, equal, ok } from "node:assert/strict";
+import { deepEqual, equal, match, ok } from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { chromium, type BrowserContext, type Locator, type Page } from "playwright";
 import { DEFAULT_SESSION_MONTHS, MAX_EXAM_NAME_LENGTH } from "../src/planning.ts";
@@ -980,7 +980,9 @@ try {
   equal(await focusHours.locator(".focus-hours-guides span").count(), 5);
   ok(await focusHours.locator(".focus-hours-guides span").evaluateAll(guides =>
     guides.every((guide) => getComputedStyle(guide).borderBlockStartStyle === "solid")), "The timeline uses solid gridlines");
-  await focusHours.getByText("Typical study hours", { exact: true }).waitFor();
+  const typicalHoursLegend = focusHours.locator(".focus-hours-band-legend").filter({ hasText: "Typical study hours" });
+  await typicalHoursLegend.waitFor();
+  match(await typicalHoursLegend.locator("strong").innerText(), /^\d{2}:\d{2}–\d{2}:\d{2}$/, "The legend displays the typical study hours as a local time range");
   await focusHours.locator(".focus-hours-note").filter({ hasText: "50% inside the band" }).waitFor();
   ok(await focusHours.locator(".focus-hours-band").evaluate((band) => {
     const style = getComputedStyle(band);
