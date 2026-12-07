@@ -75,7 +75,7 @@ async function verifySlowExamDrop(page: Page, examId: string, origin: ExamZone, 
   const destinationZone = page.locator(`[data-exam-zone="${destination}"]`);
   const floatingExam = page.locator(".exam-drag-preview > .exam-tile");
   await floatingExam.waitFor();
-  await destinationZone.and(page.locator('[data-drop-active="true"]')).waitFor();
+  await destinationZone.and(page.locator('[data-drop-active="true"]')).waitFor({ timeout: 5000 });
   await floatingExam.evaluate((card, id) => {
     const preview = card.parentElement!;
     const observer = new MutationObserver(() => {
@@ -134,6 +134,45 @@ async function verifySlowExamDrop(page: Page, examId: string, origin: ExamZone, 
   deepEqual(await tile.boundingBox(), landed, `${move} does not shift on confirmation`);
   await tile.evaluate((card) => card.removeAttribute("data-tested-landing"));
   return landed;
+}
+
+async function verifySlowExamDrops(page: Page) {
+  await showStudyPage(page, "planning");
+  const yearLabel = await page.getByRole("combobox", { name: "Academic year", exact: true }).textContent();
+  const academicYear = Number(yearLabel?.split("–")[0]);
+  ok(academicYear >= 2025);
+  const examId = "browser-slow-drag-exam";
+  await action({ type: "exam.create", exam: { id: examId, name: "Slow save", academicYear, session: "summer", credits: 9 } });
+  const viewport = page.viewportSize()!;
+  await page.setViewportSize({ ...viewport, height: 1340 });
+  // This circuit visits each ordered pair of zones once.
+  const circuit: readonly ExamZone[] = [
+    "summer", "winter", "summer", "resit", "winter", "resit", "summer", "unscheduled", "winter", "unscheduled", "summer",
+    "completed", "winter", "completed", "resit", "unscheduled", "resit", "completed", "unscheduled", "completed", "summer",
+  ];
+  try {
+    await ready(page);
+    for (const [index, destination] of circuit.slice(1).entries()) {
+      const origin = circuit[index];
+      const source = page.locator(`[data-exam-zone="${origin}"] [id="exam-card-${examId}"]`);
+      const target = page.locator(`[data-exam-zone="${destination}"] :is(.exam-tiles, .exam-zone-empty)`);
+      await startExamDrag(page, source, target);
+      if (index === 0) {
+        const floatingExam = page.locator(".exam-drag-preview > .exam-tile");
+        ok(await floatingExam.evaluate((card) => card.getAnimations().some(({ effect }) => {
+          const motion = effect as KeyframeEffect;
+          const angles = motion.getKeyframes().map((frame) => parseFloat(String(frame["--exam-drag-angle"])));
+          return motion.getTiming().duration === 260 && angles.some((angle) => angle > 0) && angles.some((angle) => angle < 0);
+        })), "The elevated card wiggles in both directions on a 260ms cycle");
+      }
+      await verifySlowExamDrop(page, examId, origin, destination);
+    }
+  } finally {
+    await page.setViewportSize(viewport);
+    await action({ type: "exam.delete", id: examId });
+  }
+  await ready(page);
+  console.log("All 20 directed exam moves landed at their natural size and stayed in place across a save delayed by at least 750ms.");
 }
 
 async function chooseLanguage(page: Page, language: string) {
@@ -662,6 +701,7 @@ try {
   }), "The empty message is centered and has a distinct background");
   await page.getByRole("region", { name: "Exam roadmap", exact: true })
     .getByText("No exams with dates this month.", { exact: true }).waitFor();
+  await verifySlowExamDrops(page);
   const liveActivity = (await snapshot()).activity;
   await showStudyPage(page, "activity");
   const activityOverview = page.getByRole("region", { name: "Study activity", exact: true }).locator(".activity-overview strong");
@@ -783,17 +823,18 @@ try {
   await sampleEditor.getByRole("button", { name: "Save exam", exact: true }).click();
   await sampleEditor.waitFor({ state: "hidden" });
   await showStudyPage(page, "planning");
-  await page.getByText("Lab economics", { exact: true }).waitFor();
+  const labEconomics = page.locator("#panel-planning .exam-tile-title").filter({ hasText: /^Lab economics$/ });
+  await labEconomics.waitFor();
   await page.reload();
   await ready(page);
-  await page.getByText("Lab economics", { exact: true }).waitFor();
+  await labEconomics.waitFor();
   await openDemoPanel();
   await chooseOption(page, "Exam volume", "Custom", demoPanel);
   const customExams = demoPanel.getByRole("spinbutton", { name: "Number of exams", exact: true });
   await customExams.fill("7");
   await showStudyPage(page, "planning");
   equal(await page.locator("#panel-planning .exam-tile").count(), 7);
-  equal(await page.getByText("Lab economics", { exact: true }).count(), 0, "Changing the quantity regenerates the sample exams");
+  equal(await labEconomics.count(), 0, "Changing the quantity regenerates the sample exams");
   const calculus = page.locator("#panel-planning .exam-tile").filter({ has: page.getByText("Calculus", { exact: true }) });
   const readExamValues = () => calculus.evaluate((tile) => [tile.querySelector("time")?.dateTime,
     tile.querySelector(".exam-tile-credits")?.textContent, tile.querySelector(".exam-tile-grade")?.textContent]);
@@ -2160,38 +2201,11 @@ try {
   const summer = page.getByRole("region", { name: "Summer session", exact: true });
   const summerTarget = summer.getByText("No exams planned", { exact: true });
   await startExamDrag(page, winterTile, summerTarget);
-  const floatingExam = page.locator(".exam-drag-preview > .exam-tile");
-  await floatingExam.waitFor();
-  ok(await floatingExam.evaluate((card) => card.getAnimations().some(({ effect }) => {
-    const motion = effect as KeyframeEffect;
-    const angles = motion.getKeyframes().map((frame) => parseFloat(String(frame["--exam-drag-angle"])));
-    return motion.getTiming().duration === 260 && angles.some((angle) => angle > 0) && angles.some((angle) => angle < 0);
-  })), "The elevated card wiggles in both directions on a 260ms cycle");
   const summerBounds = await verifySlowExamDrop(page, createdExam.id, "winter", "summer");
   const summerTile = summer.getByRole("button", { name: examName });
   ok(summerBounds && Math.abs(summerBounds.width - winterBounds.width) < 1, "Summer and Winter use the same card width");
   await winterNeighbour.locator("..").and(page.locator('[data-tested-flip="true"]')).waitFor();
   await winterNeighbour.locator("..").evaluate((row) => row.removeAttribute("data-tested-flip"));
-
-  // This circuit visits all 20 directed pairs and returns to Summer for the conflict check.
-  const slowDropCircuit: readonly ExamZone[] = [
-    "summer", "winter", "summer", "resit", "winter", "resit", "summer", "unscheduled", "winter", "unscheduled", "summer",
-    "completed", "winter", "completed", "resit", "unscheduled", "resit", "completed", "unscheduled", "completed", "summer",
-  ];
-  const originalViewport = page.viewportSize()!;
-  await page.setViewportSize({ ...originalViewport, height: 1340 });
-  try {
-    for (const [index, destination] of slowDropCircuit.slice(1).entries()) {
-      const origin = slowDropCircuit[index];
-      const source = page.locator(`[data-exam-zone="${origin}"] [id="exam-card-${createdExam.id}"]`);
-      const target = page.locator(`[data-exam-zone="${destination}"] :is(.exam-tiles, .exam-zone-empty)`);
-      await startExamDrag(page, source, target);
-      await verifySlowExamDrop(page, createdExam.id, origin, destination);
-    }
-  } finally {
-    await page.setViewportSize(originalViewport);
-  }
-  console.log("All 20 directed exam moves landed at their natural size and stayed in place across a save delayed by at least 750ms.");
 
   const savedBeforeFailure = await snapshot();
   let rejectDropSave!: () => void;
