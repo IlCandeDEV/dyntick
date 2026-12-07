@@ -1,4 +1,7 @@
 import { useRef, type PointerEvent } from "react";
+import { animateFeedback, shakeSteps } from "./feedbackMotion.ts";
+
+const switchShake = shakeSteps.map(([offset, angle]) => ({ translate: `${offset}px`, rotate: `${angle}deg` }));
 
 export function useSwitchFeedback() {
   const ref = useRef<HTMLDivElement>(null);
@@ -12,14 +15,7 @@ export function useSwitchFeedback() {
     if (!track) return;
 
     cancel();
-    const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const frames = reducedMotion
-      ? [{ filter: "brightness(1.24)" }, { filter: "brightness(1)" }]
-      : [[0, 0], [4, 6], [-4, -6], [2, 3], [-2, -3], [0, 0]].map(([offset, angle]) => ({
-        translate: `${offset}px`,
-        rotate: `${angle}deg`,
-      }));
-    animation.current = track.animate(frames, { duration: reducedMotion ? 240 : 360, easing: "ease-out" });
+    animation.current = animateFeedback(track, switchShake);
   };
 
   const lockedControlProps = (locked: boolean) => ({

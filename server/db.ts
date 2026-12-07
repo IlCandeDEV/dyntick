@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync, chmodSync } from "node:fs";
 import { dirname } from "node:path";
-import { emptyActivity, mergeActivity, recordCompletion, type StudyActivity, type StudyTimeRange } from "../src/activity.ts";
+import { emptyActivity, mergeActivity, recordCompletion, type RecordedBreak, type StudyActivity } from "../src/activity.ts";
 import { DEFAULT_SESSION_MONTHS, EXAM_SESSIONS, MAX_EXAM_CREDITS, type Exam, type ExamMonth, type ExamSession, type PlanningAction } from "../src/planning.ts";
 import type { Action, Snapshot } from "../src/protocol.ts";
 import { parsePreferences, parseTimer } from "../src/storage.ts";
@@ -38,7 +38,7 @@ export class StudyDatabase {
       this.db.exec("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
       this.db.transaction(() => {
         const version = this.db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version;
-        if (version > 11) throw new Error("This database needs a newer version of Dyntick.");
+        if (version > 15) throw new Error("This database needs a newer version of Dyntick.");
         // Version 2 had a 12-credit CHECK constraint that SQLite cannot widen in place.
         if (version === 2) this.db.exec("ALTER TABLE exams RENAME TO exams_v2;");
         this.db.exec(`
@@ -123,8 +123,27 @@ export class StudyDatabase {
         if (version < 11) {
           this.db.exec(`
             UPDATE study_state SET preferences = json_insert(preferences, '$.durationProportions', NULL);
-            PRAGMA user_version = 11;
           `);
+        }
+        if (version < 12) {
+          this.db.exec("ALTER TABLE exams ADD COLUMN grade TEXT;");
+        }
+        if (version < 13) {
+          this.db.query("UPDATE study_state SET preferences = json_insert(preferences, '$.gradeSystem', ?)")
+            .run(DEFAULT_PREFERENCES.gradeSystem);
+        }
+        if (version < 14) {
+          this.db.exec(`
+            UPDATE study_state SET preferences = json_insert(preferences, '$.notificationsEnabled', json('false'));
+            PRAGMA user_version = 14;
+          `);
+        }
+        if (version < 15) {
+          const columns = this.db.query<{ name: string }, []>("PRAGMA table_info(cycle_breaks)").all();
+          if (!columns.some(({ name }) => name === "mode")) {
+            this.db.exec("ALTER TABLE cycle_breaks ADD COLUMN mode TEXT CHECK (mode IN ('shortBreak', 'longBreak'));");
+          }
+          this.db.exec("PRAGMA user_version = 15;");
         }
         this.db.query("INSERT OR IGNORE INTO study_state (id, instance_id, preferences, timer) VALUES (1, ?, ?, ?)")
           .run(crypto.randomUUID(), JSON.stringify(DEFAULT_PREFERENCES), JSON.stringify(createTimer(DEFAULT_PREFERENCES)));
@@ -163,9 +182,9 @@ export class StudyDatabase {
     const timer = JSON.parse(row.timer) as TimerState;
     const settled = settleTimer(timer, timestamp);
     if (settled === timer) return;
-    if (timer.endAt !== null && (settled.completedBreaks?.length ?? 0) > (timer.completedBreaks?.length ?? 0)) {
-      this.db.query("INSERT INTO cycle_breaks (completion_id, start_at, end_at) VALUES (?, ?, ?)")
-        .run(settled.completionId, timer.endAt - timer.durationMs, timer.endAt);
+    if (timer.endAt !== null && timer.mode !== "focus") {
+      this.db.query("INSERT INTO cycle_breaks (completion_id, start_at, end_at, mode) VALUES (?, ?, ?, ?)")
+        .run(settled.completionId, timer.endAt - timer.durationMs, timer.endAt, timer.mode);
     }
     this.save(row, settled, JSON.parse(row.preferences) as Preferences);
   }
@@ -179,9 +198,9 @@ export class StudyDatabase {
     return { schemaVersion: 2, instanceId: row.instance_id, revision: row.revision,
       initialized: row.initialized === 1, serverNow: timestamp,
       preferences: JSON.parse(row.preferences), timer: JSON.parse(row.timer), activity: this.activity(),
-      cycleBreaks: this.db.query<StudyTimeRange, []>("SELECT start_at AS startAt, end_at AS endAt FROM cycle_breaks ORDER BY completion_id").all(),
+      cycleBreaks: this.db.query<RecordedBreak, []>("SELECT start_at AS startAt, end_at AS endAt, mode FROM cycle_breaks ORDER BY completion_id").all(),
       exams: this.db.query<ExamRow, []>(`SELECT id, name, academic_year AS academicYear, session, credits,
-        exam_date AS examDate, completed FROM exams ORDER BY rowid`).all()
+        exam_date AS examDate, completed, grade FROM exams ORDER BY rowid`).all()
         .map(({ completed, ...exam }) => ({ ...exam, completed: completed === 1 })),
       sessionMonths };
   }
@@ -192,6 +211,11 @@ export class StudyDatabase {
       this.settle(timestamp);
       return this.snapshot(timestamp);
     }).immediate();
+  }
+
+  assertInstance(instanceId: string): void {
+    const current = this.db.query<{ instance_id: string }, []>("SELECT instance_id FROM study_state WHERE id = 1").get();
+    if (current?.instance_id !== instanceId) throw new StateConflict(this.read(), "instance_changed");
   }
 
   private duplicate(requestId: string, fingerprint: string): boolean {
@@ -214,18 +238,19 @@ export class StudyDatabase {
   private changePlanning(action: PlanningAction): boolean {
     switch (action.type) {
       case "exam.create": {
-        const { id, name, academicYear, session, credits = 0, examDate = null, completed = false } = action.exam;
-        return this.db.query(`INSERT INTO exams (id, name, academic_year, session, credits, exam_date, completed)
-          VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`)
-          .run(id, name, academicYear, session, credits, examDate, Number(completed)).changes > 0;
+        const { id, name, academicYear, session, credits = 0, examDate = null, completed = false, grade = null } = action.exam;
+        return this.db.query(`INSERT INTO exams (id, name, academic_year, session, credits, exam_date, completed, grade)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`)
+          .run(id, name, academicYear, session, credits, examDate, Number(completed), grade).changes > 0;
       }
       case "exam.update": {
-        const { name, session, credits, examDate, completed } = action.patch;
+        const { name, session, credits, examDate, completed, grade } = action.patch;
         return this.db.query(`UPDATE exams SET name = COALESCE(?, name), session = CASE WHEN ? THEN ? ELSE session END,
           credits = COALESCE(?, credits), exam_date = CASE WHEN ? THEN ? ELSE exam_date END,
-          completed = COALESCE(?, completed) WHERE id = ?`)
+          completed = COALESCE(?, completed), grade = CASE WHEN ? THEN ? ELSE grade END WHERE id = ?`)
           .run(name ?? null, session === undefined ? 0 : 1, session ?? null, credits ?? null,
-            examDate === undefined ? 0 : 1, examDate ?? null, completed === undefined ? null : Number(completed), action.id).changes > 0;
+            examDate === undefined ? 0 : 1, examDate ?? null, completed === undefined ? null : Number(completed),
+            grade === undefined ? 0 : 1, grade ?? null, action.id).changes > 0;
       }
       case "exam.delete":
         return this.db.query("DELETE FROM exams WHERE id = ?").run(action.id).changes > 0;

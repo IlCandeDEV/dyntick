@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { TimerAudio } from "./audio.ts";
-import { ACTIVITY_KEY, emptyActivity, parseActivity, type StudyTimeRange } from "./activity.ts";
+import { notifyTimerCompletion } from "./notifications.ts";
+import { ACTIVITY_KEY, emptyActivity, parseActivity, type RecordedBreak } from "./activity.ts";
 import {
   browserStorage,
   parsePreferences,
@@ -17,7 +18,7 @@ type Connection = "loading" | "online" | "offline";
 type PendingRequest = { path: string; body: Record<string, unknown> };
 
 const NO_EXAMS: readonly Exam[] = [];
-const NO_CYCLE_BREAKS: readonly StudyTimeRange[] = [];
+const NO_CYCLE_BREAKS: readonly RecordedBreak[] = [];
 
 async function request(path: string, body?: Record<string, unknown>) {
   return fetch(path, {
@@ -47,9 +48,8 @@ export function usePomodoro() {
   const [now, setNow] = useState(Date.now);
   const audio = useRef<TimerAudio | null>(null);
   const notifiedCompletion = useRef<number | null>(null);
-  const defaults = useRef({ ...DEFAULT_PREFERENCES });
-  const initialTimer = useRef(createTimer(defaults.current));
-  const initialActivity = useRef(emptyActivity());
+  const [initialTimer] = useState(() => createTimer(DEFAULT_PREFERENCES));
+  const [initialActivity] = useState(emptyActivity);
 
   const audioInstance = useCallback(() => audio.current ??= new TimerAudio(), []);
   const getNow = useCallback(() => Date.now() + clockOffset.current, []);
@@ -64,11 +64,14 @@ export function usePomodoro() {
     }
     clockOffset.current = incoming.serverNow - Date.now();
     setNow(incoming.serverNow);
+    // At the same revision, only the server clock changes.
+    if (current?.instanceId === incoming.instanceId && current.revision === incoming.revision) return;
     if (notifiedCompletion.current === null || current?.instanceId !== incoming.instanceId) {
       notifiedCompletion.current = incoming.timer.completionId;
     } else if (incoming.timer.completionId > notifiedCompletion.current) {
       notifiedCompletion.current = incoming.timer.completionId;
       if (incoming.preferences.soundEnabled) audio.current?.chime();
+      if (readyRef.current) notifyTimerCompletion(incoming);
     }
     snapshotRef.current = incoming;
     setSnapshot(incoming);
@@ -124,30 +127,32 @@ export function usePomodoro() {
         if (mounted.current) { setReady(false); setConflict(false); }
       }
       accept(current);
-      const storage = browserStorage("localStorage");
-      const migrationKey = `dyntick.migrated.v2.${current.instanceId}`;
       // Preserve the old keys as a backup. Only confirmed imports get a marker.
-      if (!readyRef.current && readStorage(storage, migrationKey) !== "done") {
-        const preferencesRaw = readStorage(storage, PREFERENCES_KEY);
-        const timerRaw = readStorage(browserStorage("sessionStorage"), TIMER_KEY);
-        const activityRaw = readStorage(storage, ACTIVITY_KEY);
-        // Opening a new device must not revise an already initialized shared timer.
-        const hasLegacyData = preferencesRaw !== null || timerRaw !== null || activityRaw !== null;
-        if (!current.initialized || hasLegacyData) {
-          const preferences = preferencesRaw ? parsePreferences(preferencesRaw) : current.preferences;
-          pending.current = {
-            path: "/api/import",
-            body: {
-              requestId: newClientId(),
-              instanceId: current.instanceId,
-              ...(preferencesRaw ? { preferences } : {}),
-              ...(timerRaw ? { timer: parseTimer(timerRaw, preferences, current.serverNow) } : {}),
-              ...(activityRaw ? { activity: parseActivity(activityRaw) } : {}),
-            },
-          };
-          if (!await sendPending()) return;
+      if (!readyRef.current) {
+        const storage = browserStorage("localStorage");
+        const migrationKey = `dyntick.migrated.v2.${current.instanceId}`;
+        if (readStorage(storage, migrationKey) !== "done") {
+          const preferencesRaw = readStorage(storage, PREFERENCES_KEY);
+          const timerRaw = readStorage(browserStorage("sessionStorage"), TIMER_KEY);
+          const activityRaw = readStorage(storage, ACTIVITY_KEY);
+          // Opening a new device must not revise an already initialized shared timer.
+          const hasLegacyData = preferencesRaw !== null || timerRaw !== null || activityRaw !== null;
+          if (!current.initialized || hasLegacyData) {
+            const preferences = preferencesRaw ? parsePreferences(preferencesRaw) : current.preferences;
+            pending.current = {
+              path: "/api/import",
+              body: {
+                requestId: newClientId(),
+                instanceId: current.instanceId,
+                ...(preferencesRaw ? { preferences } : {}),
+                ...(timerRaw ? { timer: parseTimer(timerRaw, preferences, current.serverNow) } : {}),
+                ...(activityRaw ? { activity: parseActivity(activityRaw) } : {}),
+              },
+            };
+            if (!await sendPending()) return;
+          }
+          try { storage?.setItem(migrationKey, "done"); } catch { /* Reimport is idempotent. */ }
         }
-        try { storage?.setItem(migrationKey, "done"); } catch { /* Reimport is idempotent. */ }
       }
       if (mounted.current) {
         readyRef.current = true;
@@ -200,8 +205,8 @@ export function usePomodoro() {
     return sendPending();
   }, [connection, sendPending, snapshot]);
 
-  const preferences = snapshot?.preferences ?? defaults.current;
-  const timer = snapshot?.timer ?? initialTimer.current;
+  const preferences = snapshot?.preferences ?? DEFAULT_PREFERENCES;
+  const timer = snapshot?.timer ?? initialTimer;
 
   const savePreferences = useCallback(async (next: Preferences, sessionMonths?: Readonly<SessionMonths>) => {
     const current = snapshotRef.current;
@@ -235,15 +240,13 @@ export function usePomodoro() {
     preferences, timer, now, getNow,
     revision: snapshot?.revision ?? -1,
     instanceId: snapshot?.instanceId,
-    activity: snapshot?.activity ?? initialActivity.current,
+    activity: snapshot?.activity ?? initialActivity,
     cycleBreaks: snapshot?.cycleBreaks ?? NO_CYCLE_BREAKS,
     exams: snapshot?.exams ?? NO_EXAMS,
     sessionMonths: snapshot?.sessionMonths ?? DEFAULT_SESSION_MONTHS,
     connection, busy, conflict, ready,
     controlsDisabled: !ready || connection !== "online" || busy || pending.current !== null,
     retry: refresh,
-    activityPersisted: connection === "online" && !busy,
-    storageAvailable: connection === "online" && !busy,
     savePreferences, primaryAction, reset, changeMode, changePlanning, previewSound,
   };
 }

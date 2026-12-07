@@ -1,5 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Button } from "@astryxdesign/core/Button";
+import { closeDialog, openDialog } from "./dialogMotion.ts";
 import type { Messages } from "./i18n.ts";
 import { examMonthLabels } from "./planning.ts";
 import { SelectMenu } from "./SelectMenu.tsx";
@@ -29,6 +30,7 @@ export function ExamDatePicker({ selected, today, copy, onSelect, onDismiss }: {
   const daysInMonth = last.getUTCDate();
   const startColumn = (first.getUTCDay() + 6) % 7 + 1;
   const activeDay = Math.min(day, daysInMonth);
+  const dismiss = () => closeDialog(dialog.current, onDismiss);
   const { dateFormat, months } = useMemo(() => ({
     dateFormat: new Intl.DateTimeFormat(copy.locale, { dateStyle: "full", timeZone: "UTC" }),
     months: examMonthLabels(copy.locale).sort((a, b) => a.month - b.month)
@@ -37,7 +39,7 @@ export function ExamDatePicker({ selected, today, copy, onSelect, onDismiss }: {
 
   useLayoutEffect(() => {
     const element = dialog.current;
-    element?.showModal();
+    openDialog(element);
     focusedDay.current?.focus({ preventScroll: true });
     return () => element?.close();
   }, []);
@@ -66,7 +68,7 @@ export function ExamDatePicker({ selected, today, copy, onSelect, onDismiss }: {
     <dialog ref={dialog} className="exam-editor exam-date-picker" aria-labelledby="exam-calendar-title" onCancel={(event) => {
       if (event.target !== event.currentTarget) return;
       event.preventDefault();
-      onDismiss();
+      dismiss();
     }}>
       <h2 id="exam-calendar-title">{copy.planning.examDate}</h2>
       <div className="exam-calendar-controls">
@@ -91,13 +93,13 @@ export function ExamDatePicker({ selected, today, copy, onSelect, onDismiss }: {
             aria-label={dateFormat.format(date)} aria-current={value === today ? "date" : undefined}
             aria-pressed={value === selected} tabIndex={focused ? 0 : -1}
             style={index === 0 ? { gridColumnStart: startColumn } : undefined}
-            onKeyDown={(event) => navigate(event, date)} onClick={() => onSelect(value)}>
+            onKeyDown={(event) => navigate(event, date)} onClick={() => closeDialog(dialog.current, () => onSelect(value))}>
             <span className="button-label">{index + 1}</span>
           </button>;
         })}
       </div>
       <footer className="exam-editor-actions">
-        <Button label={copy.planning.cancel} type="button" variant="ghost" onClick={onDismiss} />
+        <Button label={copy.planning.cancel} type="button" variant="ghost" onClick={dismiss} />
       </footer>
     </dialog>
   );

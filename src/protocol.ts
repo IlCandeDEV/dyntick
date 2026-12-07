@@ -1,4 +1,4 @@
-import type { StudyActivity, StudyTimeRange } from "./activity.ts";
+import type { RecordedBreak, StudyActivity } from "./activity.ts";
 import type { Exam, PlanningAction, SessionMonths } from "./planning.ts";
 import type { Mode, Preferences, TimerState } from "./timer.ts";
 
@@ -12,7 +12,7 @@ export interface Snapshot {
   preferences: Preferences;
   timer: TimerState;
   activity: StudyActivity;
-  cycleBreaks: StudyTimeRange[];
+  cycleBreaks: RecordedBreak[];
   exams: Exam[];
   sessionMonths: SessionMonths;
 }

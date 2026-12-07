@@ -1,11 +1,13 @@
 import { test } from "bun:test";
-import { deepEqual, equal, notEqual, ok, strictEqual } from "node:assert/strict";
+import { deepEqual, equal, notDeepEqual, notEqual, ok, strictEqual } from "node:assert/strict";
 import {
-  ACTIVITY_KEY, activityCalendarYears, activityDays, activityLevel, bestStudyDay, calendarMonths, currentStudyStreak, emptyActivity,
+  activityCalendarYears, activityDays, activityLevel, bestStudyDay, calendarMonths, currentStudyStreak, emptyActivity,
   focusAveragePath, localDayKey, longestStudyStreak, mergeActivity, monthlyFocus, monthlyFocusTimeline, monthlyStudyStats, parseActivity,
-  persistActivity, recordCompletion, sameActivity, serializeActivity, studyStreakMilestones,
+  recordCompletion, studyStreakMilestones,
 } from "../src/activity.ts";
-import { parseTimer, type StorageLike } from "../src/storage.ts";
+import { interpolateFocusChart, interpolateGradeChart, smoothTrendPath, trendStroke } from "../src/chart.ts";
+import { sampleActivityHistory } from "../src/sampleActivity.ts";
+import { parseTimer } from "../src/storage.ts";
 import {
   createTimer, DEFAULT_PREFERENCES, type FocusCompletion, pauseTimer,
   resetTimer, selectMode, settleTimer, startTimer, updateDurations,
@@ -144,6 +146,7 @@ test("the average curve shares tangents at rising points and never overshoots it
   deepEqual(segments.map((segment) => segment[5]), [75, 50, 50, 75]);
   equal(segments.length, 4);
   const [first, second, flat] = segments;
+  ok(first[0] > 0.5 + 1 / 3 && first[2] < 0.5 + 2 / 3, "The longer handles round the bends");
   ok(first[3] > first[5], "The tangent stays sloped across consecutive increases");
   ok(Math.abs((first[5] - first[3]) - (second[1] - first[5])) < 1e-9);
   deepEqual([flat[1], flat[3]], [50, 50]);
@@ -154,7 +157,103 @@ test("the average curve shares tangents at rising points and never overshoots it
   }
 });
 
-test("time tracking sums daily study, includes zero days in the moving average, and keeps a historical record", () => {
+test("the trend curve joins unevenly spaced dates without overshooting their values", () => {
+  const [first, second] = smoothTrendPath([{ x: 0, y: 80 }, { x: 8, y: 50 }, { x: 100, y: 24 }])
+    .split(" C ").slice(1).map((segment) => segment.split(" ").map(Number));
+  deepEqual(first.slice(4), [8, 50]);
+  deepEqual(second.slice(4), [100, 24]);
+  const incoming = (first[5] - first[3]) / (first[4] - first[2]);
+  const outgoing = (second[1] - first[5]) / (second[0] - first[4]);
+  ok(Math.abs(incoming - outgoing) < 1e-9);
+  ok([first[1], first[3]].every((y) => y >= 50 && y <= 80));
+  ok([second[1], second[3]].every((y) => y >= 24 && y <= 50));
+});
+
+test("trend strokes use each chart's golden subdivisions and stay at least one pixel wide", () => {
+  const grade = trendStroke(900, 30, 5);
+  const focus = trendStroke(900, 30, 6);
+  equal(grade.line.toFixed(2), "2.71");
+  equal(grade.outline.toFixed(2), "4.38");
+  equal(focus.line.toFixed(2), "1.67");
+  equal(focus.outline.toFixed(2), "2.71");
+  equal(trendStroke(240, 31, 6).line, 1);
+});
+
+test("focus transitions retain existing heights and use one interpolated scale for bars and lines", () => {
+  const before = { minutes: [60, 120, 30], averages: [60, 90, 70], record: 120, axisMax: 160 };
+  const after = { minutes: [100, 200], averages: [100, 150], record: 200, axisMax: 240 };
+  deepEqual(interpolateFocusChart(before, after, 0), before);
+  const midway = interpolateFocusChart(before, after, 0.5);
+  deepEqual(midway, { minutes: [80, 160, 15], averages: [80, 120, 35], record: 160, axisMax: 200 });
+  equal(focusAveragePath(midway.averages, midway.axisMax).split(" C ")[0], "M 0.5 60");
+  equal(100 * (1 - midway.record / midway.axisMax), 100 * (1 - midway.minutes[1] / midway.axisMax));
+  deepEqual(interpolateFocusChart(after, before, 0.5), midway);
+});
+
+test("grade transitions match retained dates and bring new dates in along neighbouring grades", () => {
+  const start = { floor: 18, ceiling: 30, lineOpacity: 1, points: [
+    { time: 1, value: 24, x: 0, opacity: 1 }, { time: 3, value: 28, x: 100, opacity: 1 },
+  ] };
+  const end = { floor: 10, ceiling: 28, lineOpacity: 1, points: [
+    { time: 2, value: 16, x: 0, opacity: 1 }, { time: 3, value: 26, x: 100, opacity: 1 },
+  ] };
+  const midway = interpolateGradeChart(start, end, 0.5);
+  equal(midway.floor, 14);
+  equal(midway.ceiling, 29);
+  deepEqual(midway.points, [
+    { time: 1, value: 20, x: 0, opacity: 0.5 },
+    { time: 2, value: 21, x: 25, opacity: 0.5 },
+    { time: 3, value: 27, x: 100, opacity: 1 },
+  ]);
+  const empty = { floor: 0, ceiling: 1, lineOpacity: 0, points: [] };
+  const appearing = interpolateGradeChart(empty, start, 0.5);
+  const disappearing = interpolateGradeChart(start, empty, 0.5);
+  deepEqual(appearing, disappearing);
+  ok(appearing.points.every(({ value }) => value >= appearing.floor && value <= appearing.ceiling));
+});
+
+test("sample history generates each requested month across year boundaries", () => {
+  const demo = sampleActivityHistory("2026-01", { preset: "custom", count: 7, previousMonths: 2 });
+  equal(demo.today, "2026-01-31");
+  deepEqual(demo.years, [2025, 2026]);
+  const counts = new Map<string, number>();
+  for (const { completedAt } of Object.values(demo.activity.entries)) {
+    const month = localDayKey(new Date(completedAt)).slice(0, 7);
+    counts.set(month, (counts.get(month) ?? 0) + 1);
+  }
+  deepEqual([...counts], [["2025-11", 7], ["2025-12", 7], ["2026-01", 7]]);
+  const currentOnly = sampleActivityHistory("2026-01", { preset: "custom", count: 7, previousMonths: 0 });
+  deepEqual(currentOnly.years, [2026]);
+  equal(Object.keys(currentOnly.activity.entries).length, 7);
+});
+
+test("full sample months have distinct study patterns and keep them when the range grows", () => {
+  const settings = { preset: "many", count: 40, previousMonths: 2 } as const;
+  const demo = sampleActivityHistory("2026-12", settings);
+  const october = Object.values(demo.days).slice(0, 31);
+  const december = Object.values(demo.days).slice(-31);
+  equal(Object.keys(demo.days).length, 92);
+  notEqual(october.reduce((sum, day) => sum + day.minutes, 0), december.reduce((sum, day) => sum + day.minutes, 0));
+  const currentOnly = sampleActivityHistory("2026-12", { ...settings, previousMonths: 0 });
+  deepEqual(december, Object.values(currentOnly.days));
+});
+
+test("regenerating sample activity changes each month while preserving the configured counts", () => {
+  const settings = { preset: "custom", count: 7, previousMonths: 1 } as const;
+  const original = sampleActivityHistory("2026-01", settings);
+  const regeneratedSettings = { ...settings, seed: 0xae12_438f };
+  const regenerated = sampleActivityHistory("2026-01", regeneratedSettings);
+  for (const month of ["2025-12", "2026-01"]) {
+    const sessionsInMonth = (history: typeof regenerated) => Object.values(history.activity.entries)
+      .filter(({ completedAt }) => localDayKey(new Date(completedAt)).startsWith(month));
+    const sessions = sessionsInMonth(regenerated);
+    equal(sessions.length, settings.count);
+    notDeepEqual(sessions, sessionsInMonth(original));
+  }
+  deepEqual(regenerated, sampleActivityHistory("2026-01", regeneratedSettings));
+});
+
+test("time tracking sums daily study, includes zero days in the moving average, and finds the monthly high", () => {
   const activity = emptyActivity();
   for (const [id, date, minutes] of [
     ["older", new Date(2023, 11, 31, 12), 180],
@@ -169,26 +268,26 @@ test("time tracking sums daily study, includes zero days in the moving average, 
   equal(february.daysInMonth, 29);
   deepEqual(february.minutes, [21, 63, 0, 0, 0, 0, 0, 14]);
   deepEqual(february.averages, [21, 42, 28, 21, 16.8, 14, 12, 11]);
-  equal(february.record, 180);
+  equal(february.record, 63);
 
   const nextMonth = monthlyFocus(activityDays(activity), "2024-03-01");
   deepEqual(nextMonth.minutes, [0]);
   deepEqual(nextMonth.averages, [0]);
-  equal(nextMonth.record, 360);
+  equal(nextMonth.record, 0);
   equal(monthlyFocus({}, "2024-03-01").record, 0);
 
   const historical = monthlyFocus(activityDays(activity), "2024-03-01", { year: 2024, month: 2 });
   equal(historical.monthKey, "2024-02");
   equal(historical.minutes.length, 29);
   equal(historical.minutes[8], 360);
-  equal(historical.record, nextMonth.record);
+  equal(historical.record, 360);
 
   const future = monthlyFocus(activityDays(activity), "2024-02-08", { year: 2025, month: 2 });
   equal(future.monthKey, "2025-02");
   equal(future.daysInMonth, 28);
   deepEqual(future.minutes, []);
   deepEqual(future.averages, []);
-  equal(future.record, 180);
+  equal(future.record, 0);
 });
 
 test("the focus timeline places each session by local time and splits it across displayed days", () => {
@@ -207,12 +306,12 @@ test("the focus timeline places each session by local time and splits it across 
   const february = monthlyFocusTimeline(activity, today, { year: 2026, month: 2 }, options);
   const january = monthlyFocusTimeline(activity, today, { year: 2026, month: 1 }, options);
   equal(february.days.length, 8);
-  deepEqual(february.days[0], [{ startMinute: 0, endMinute: 10 }]);
+  deepEqual(february.days[0], [{ startMinute: 0, endMinute: 10, sessions: 1, focusMinutes: 10, breakMinutes: 0 }]);
   deepEqual(february.days[4], [
-    { startMinute: 515.5, endMinute: 555.5 },
-    { startMinute: 570, endMinute: 590 },
+    { startMinute: 515.5, endMinute: 555.5, sessions: 1, focusMinutes: 40, breakMinutes: 0 },
+    { startMinute: 570, endMinute: 590, sessions: 1, focusMinutes: 20, breakMinutes: 0 },
   ]);
-  deepEqual(january.days[30].at(-1), { startMinute: 1430, endMinute: 1440 });
+  deepEqual(january.days[30].at(-1), { startMinute: 1430, endMinute: 1440, sessions: 1, focusMinutes: 10, breakMinutes: 0 });
   deepEqual(february.hourlyMinutes.flatMap((value, hour) => value ? [[hour, value]] : []),
     [[0, 10], [8, 24.5], [9, 35.5], [10, 60]]);
   deepEqual(february.typicalHours, { startMinute: 538, endMinute: 627.5 });
@@ -221,7 +320,7 @@ test("the focus timeline places each session by local time and splits it across 
   ok(future.hourlyMinutes.every((minutes) => minutes === 0));
 });
 
-test("the focus timeline joins study blocks through short and long breaks without crediting break minutes", () => {
+test("the focus timeline joins study blocks through breaks and hides bars with no focus time", () => {
   const at = (day: number, hour: number, minute: number) => new Date(2026, 1, day, hour, minute).getTime();
   const activity = emptyActivity();
   activity.entries.first = completion("first", at(4, 10, 25), 25);
@@ -229,22 +328,38 @@ test("the focus timeline joins study blocks through short and long breaks withou
   activity.entries.separate = completion("separate", at(4, 11, 45), 25);
   activity.entries.olderFirst = completion("olderFirst", at(3, 9, 25), 25);
   activity.entries.olderSecond = completion("olderSecond", at(3, 10, 6), 25);
+  activity.entries.beforeMidnight = completion("beforeMidnight", at(28, 23, 55), 25);
   const cycleBreaks = [
+    { startAt: at(4, 9, 46), endAt: at(4, 9, 51) },
     { startAt: at(4, 10, 25), endAt: at(4, 10, 30) },
     { startAt: at(4, 10, 56), endAt: at(4, 11, 11) },
     { startAt: at(28, 23, 55), endAt: new Date(2026, 2, 1, 0, 10).getTime() },
   ];
   const options = { cycleBreaks, maxBreakMinutes: 15 };
   const timeline = monthlyFocusTimeline(activity, "2026-03-01", { year: 2026, month: 2 }, options);
-  deepEqual(timeline.days[2], [{ startMinute: 540, endMinute: 606 }]);
-  deepEqual(timeline.days[3], [{ startMinute: 600, endMinute: 671 }, { startMinute: 680, endMinute: 705 }]);
+  deepEqual(timeline.days[2], [{ startMinute: 540, endMinute: 606, sessions: 2, focusMinutes: 50, breakMinutes: 16 }]);
+  deepEqual(timeline.days[3], [
+    { startMinute: 600, endMinute: 671, sessions: 2, focusMinutes: 50, breakMinutes: 21 },
+    { startMinute: 680, endMinute: 705, sessions: 1, focusMinutes: 25, breakMinutes: 0 },
+  ]);
   equal(timeline.dailyFocusMinutes[3], 75);
   equal(timeline.hourlyMinutes[10], 56);
-  deepEqual(timeline.days[27], [{ startMinute: 1435, endMinute: 1440 }]);
+  deepEqual(timeline.days[27], [{ startMinute: 1410, endMinute: 1440, sessions: 1, focusMinutes: 25, breakMinutes: 5 }]);
   const nextMonth = monthlyFocusTimeline(activity, "2026-03-01", { year: 2026, month: 3 }, options);
-  deepEqual(nextMonth.days, [[{ startMinute: 0, endMinute: 10 }]]);
+  deepEqual(nextMonth.days, [[]]);
   deepEqual(nextMonth.dailyFocusMinutes, [0]);
   equal(nextMonth.typicalHours, null);
+});
+
+test("study block details count both overlapping sessions and their shared time once", () => {
+  const at = (minute: number) => new Date(2026, 1, 4, 10, minute).getTime();
+  const activity = emptyActivity();
+  activity.entries.first = completion("first", at(25), 25);
+  activity.entries.second = completion("second", at(30), 25);
+  const { days } = monthlyFocusTimeline(activity, "2026-02-04", { year: 2026, month: 2 }, {
+    cycleBreaks: [{ startAt: at(30), endAt: at(35) }], maxBreakMinutes: 5,
+  });
+  deepEqual(days[3], [{ startMinute: 600, endMinute: 635, sessions: 2, focusMinutes: 30, breakMinutes: 5 }]);
 });
 
 test("activity parsing recovers damaged data and validates each completion independently", () => {
@@ -282,16 +397,15 @@ test("concurrent sessions finishing together merge by ID rather than timestamp",
   equal(Object.keys(union.entries).length, 2);
   strictEqual(mergeActivity(union, first), union);
   strictEqual(recordCompletion(union, completion("tab-a")), union);
-  equal(sameActivity(union, mergeActivity(second, first)), true);
-  equal(serializeActivity(union), serializeActivity(mergeActivity(second, first)));
+  deepEqual(union, mergeActivity(second, first));
 });
 
-test("conflicting duplicate IDs converge to the same value without storage ping-pong", () => {
+test("conflicting duplicate IDs converge to the same value", () => {
   const first = recordCompletion(emptyActivity(), completion("same", start, 25));
   const second = recordCompletion(emptyActivity(), completion("same", start + 1000, 30));
   const a = mergeActivity(first, second);
   const b = mergeActivity(second, first);
-  equal(serializeActivity(a), serializeActivity(b));
+  deepEqual(a, b);
   strictEqual(mergeActivity(a, b), a);
   equal(a.entries.same.completedAt, start);
 });
@@ -358,44 +472,4 @@ test("legacy expired timers recover a stable completion, and completed timers su
   activity = recordCompletion(activity, second.lastFocusCompletion!);
   activity = recordCompletion(activity, reloaded.lastFocusCompletion!);
   equal(Object.keys(activity.entries).length, 1);
-});
-
-test("read-before-write plus event payloads recover overwritten concurrent storage writes", () => {
-  const a = recordCompletion(emptyActivity(), completion("tab-a"));
-  const b = recordCompletion(emptyActivity(), completion("tab-b"));
-  let raw = serializeActivity(b); // B overwrote A before A's storage event was handled.
-  let writes = 0;
-  const storage: StorageLike = {
-    getItem(key) { equal(key, ACTIVITY_KEY); return raw; },
-    setItem(key, value) { equal(key, ACTIVITY_KEY); raw = value; writes++; },
-  };
-  const reconciled = persistActivity(mergeActivity(b, a), storage);
-  equal(reconciled.persisted, true);
-  equal(Object.keys(parseActivity(raw).entries).length, 2);
-  equal(writes, 1);
-  for (let index = 0; index < 10; index++) {
-    const again = persistActivity(mergeActivity(reconciled.activity, parseActivity(raw)), storage);
-    strictEqual(again.activity, reconciled.activity);
-    equal(again.persisted, true);
-  }
-  equal(writes, 1);
-});
-
-test("unavailable activity storage preserves in-memory completions and can retry later", () => {
-  const activity = recordCompletion(emptyActivity(), completion("retry"));
-  for (const storage of [null, {
-    getItem() { throw new Error("blocked"); },
-    setItem() { throw new Error("quota exceeded"); },
-  }]) {
-    const result = persistActivity(activity, storage);
-    strictEqual(result.activity, activity);
-    equal(result.persisted, false);
-  }
-  let raw: string | null = null;
-  const stored = persistActivity(activity, {
-    getItem: () => raw,
-    setItem: (_key, value) => { raw = value; },
-  });
-  equal(stored.persisted, true);
-  equal(Object.keys(parseActivity(raw).entries).length, 1);
 });

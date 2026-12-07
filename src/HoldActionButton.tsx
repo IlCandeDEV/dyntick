@@ -1,7 +1,6 @@
-import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent, type ReactElement } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type PointerEvent, type ReactElement } from "react";
 import { Button } from "@astryxdesign/core/Button";
-
-const HOLD_DURATION_MS = 1200;
+import { motion } from "./motion.ts";
 
 export function HoldActionButton({ label, className, icon, disabled, onHold, onKeyboardActivate = onHold }: {
   label: string;
@@ -40,7 +39,6 @@ export function HoldActionButton({ label, className, icon, disabled, onHold, onK
 
   return (
     <div className="hold-action" data-holding={holding}
-      style={{ "--hold-duration": `${HOLD_DURATION_MS}ms` } as CSSProperties}
       onPointerDown={(event) => {
         if (disabled || hold.current || !event.isPrimary || event.button !== 0) return;
         const button = event.target instanceof Element ? event.target.closest("button") : null;
@@ -52,7 +50,7 @@ export function HoldActionButton({ label, className, icon, disabled, onHold, onK
           timeout: window.setTimeout(() => {
             cancelHold();
             if (!document.hidden) activate.current();
-          }, HOLD_DURATION_MS),
+          }, motion.holdDuration),
         };
         setHolding(true);
       }}

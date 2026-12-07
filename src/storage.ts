@@ -1,4 +1,4 @@
-import { isCreditSystem, isDateFormat, isPlanningYear } from "./planning.ts";
+import { isCreditSystem, isDateFormat, isGradeSystem, isPlanningYear } from "./planning.ts";
 import {
   createTimer,
   DEFAULT_PREFERENCES,
@@ -20,6 +20,7 @@ import {
 
 export const PREFERENCES_KEY = "dyntick.preferences.v1";
 export const TIMER_KEY = "dyntick.timer.v1";
+export const ONBOARDING_SEEN_KEY = "dyntick.onboarding.v1";
 
 export interface StorageLike {
   getItem(key: string): string | null;
@@ -53,11 +54,13 @@ export function parsePreferences(raw: string | null): Preferences {
       defaults.longBreakInterval = Math.min(value.longBreakInterval, MAX_CYCLE_SESSIONS);
     }
     if (typeof value.soundEnabled === "boolean") defaults.soundEnabled = value.soundEnabled;
+    if (typeof value.notificationsEnabled === "boolean") defaults.notificationsEnabled = value.notificationsEnabled;
     if (value.theme === "system" || value.theme === "light" || value.theme === "dark") {
       defaults.theme = value.theme;
     }
     if (isLanguage(value.language)) defaults.language = value.language;
     if (isCreditSystem(value.creditSystem)) defaults.creditSystem = value.creditSystem;
+    if (isGradeSystem(value.gradeSystem)) defaults.gradeSystem = value.gradeSystem;
     if (isDateFormat(value.dateFormat)) defaults.dateFormat = value.dateFormat;
     if (isHourFormat(value.hourFormat)) defaults.hourFormat = value.hourFormat;
     if (isActivityYear(value.activityYear)) defaults.activityYear = value.activityYear;
@@ -122,14 +125,6 @@ export function parseTimer(raw: string | null, preferences: Preferences, now: nu
 
 export function readStorage(storage: StorageLike | null, key: string): string | null {
   try { return storage?.getItem(key) ?? null; } catch { return null; }
-}
-
-export function writeStorage(storage: StorageLike | null, key: string, value: unknown): boolean {
-  try {
-    if (!storage) return false;
-    storage.setItem(key, JSON.stringify(value));
-    return true;
-  } catch { return false; }
 }
 
 export function browserStorage(kind: "localStorage" | "sessionStorage"): StorageLike | null {
