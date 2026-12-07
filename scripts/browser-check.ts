@@ -2620,6 +2620,7 @@ try {
   const hoverTooltip = editor.locator(".exam-grade-range-preview");
   await editor.evaluate((dialog) => {
     dialog.addEventListener("transitionrun", (event) => {
+      if (!(event instanceof TransitionEvent)) return;
       const { target } = event;
       if (event.propertyName === "opacity" && target instanceof HTMLElement && target.matches(".exam-grade-range-preview") &&
         dialog.querySelector(".exam-grade-range input:hover:not(:active)")) {
@@ -2638,6 +2639,7 @@ try {
   await hoverTooltip.evaluate((tooltip) => {
     const slider = tooltip.closest(".exam-grade-range")?.querySelector("input");
     tooltip.addEventListener("transitionrun", (event) => {
+      if (!(event instanceof TransitionEvent)) return;
       if (event.propertyName === "left" || event.propertyName === "inset-inline-start") {
         tooltip.setAttribute("data-tested-glide", "true");
       }

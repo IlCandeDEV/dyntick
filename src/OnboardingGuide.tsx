@@ -111,7 +111,7 @@ export function OnboardingGuide({ copy, page, stepId, tabLabel, opened, usedCont
       const bounds = control?.getBoundingClientRect() ?? new DOMRect();
       const visible = { left, top, width, height, right: left + width, bottom: top + height };
       const placement = placeOnboardingTip(bounds, visible, { width: tip.offsetWidth, height: tip.offsetHeight }, !opened);
-      if ("maxHeight" in placement) tip.style.setProperty("--onboarding-tip-max-height", `${placement.maxHeight - 2}px`);
+      if (placement.maxHeight !== undefined) tip.style.setProperty("--onboarding-tip-max-height", `${placement.maxHeight - 2}px`);
       tip.style.setProperty("--onboarding-tip-x", `${placement.x}px`);
       tip.style.setProperty("--onboarding-tip-y", `${placement.y}px`);
       tip.dataset.placement = placement.side;
