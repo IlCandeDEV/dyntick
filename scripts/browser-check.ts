@@ -2414,7 +2414,7 @@ try {
   await ready(page);
   await action({ type: "exam.create", exam: { id: "browser-extra-exam", name: "Algorithms", academicYear: planningYear, session: "winter", credits: 16 } });
   await winterTotals.getByText("2 exams", { exact: true }).waitFor();
-  await winterTotals.getByText("25 CFU", { exact: true }).waitFor();
+  deepEqual(await winterTotals.locator("span").allTextContents(), ["2 exams", "25 CFU"], "Winter combines the two exams’ credits");
   const winterNeighbour = winter.getByRole("button", { name: /Algorithms/ });
   ok(await winter.locator(".exam-tile").evaluateAll((cards) => {
     const titles = cards.map((card) => card.querySelector(".exam-tile-title")!);
@@ -2450,22 +2450,30 @@ try {
   const savedBeforeFailure = await snapshot();
   let rejectDropSave!: () => void;
   const failedDropGate = new Promise<void>((resolve) => { rejectDropSave = resolve; });
+  const highlightedWinter = winter.and(page.locator('[data-drop-active="true"]'));
   await page.route("**/api/action", async (route) => {
     await failedDropGate;
     await route.fulfill({ status: 409, json: { state: savedBeforeFailure } });
   }, { times: 1 });
   try {
-    await summerTile.dragTo(winterNeighbour);
+    await startExamDrag(page, summerTile, winterNeighbour);
+    await highlightedWinter.waitFor();
+    await page.mouse.up();
     await winterTile.waitFor();
   } finally {
     rejectDropSave();
   }
   await page.getByTestId("sync-status").and(page.locator('[data-sync-state="conflict"]')).waitFor();
-  await summerTile.waitFor();
+  await summerTile.and(page.locator("button:not(:disabled)")).waitFor();
   await winterTile.waitFor({ state: "detached" });
-  await summerTile.dragTo(winterNeighbour);
-  await winterTotals.getByText("25 CFU", { exact: true }).waitFor();
+  await waitForEntrance(winterNeighbour.locator(".."));
+  await startExamDrag(page, summerTile, winterNeighbour);
+  await highlightedWinter.waitFor();
+  await page.mouse.up();
+  await winterTile.waitFor();
   await ready(page);
+  equal((await snapshot()).exams.find(({ id }) => id === createdExam.id)?.session, "winter", "Retrying the rejected drop saves the move");
+  deepEqual(await winterTotals.locator("span").allTextContents(), ["2 exams", "25 CFU"], "The confirmed retry restores both exams and their credits");
   const winterWorkload = workloadCard.locator(".exam-workloads > div").filter({ hasText: "Winter session" });
   await winterWorkload.getByText("Heavy", { exact: true }).waitFor();
   const winterMonthsLabel = "Edit months for Winter session";
