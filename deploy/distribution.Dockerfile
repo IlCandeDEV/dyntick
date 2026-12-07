@@ -1,6 +1,8 @@
 FROM oven/bun:1.4.4-alpine@sha256:4cf82f5686b196504fe119db3fcd9185b191f82ece82c40680e597228ec6070a
 USER 0
-RUN apk add --no-cache --upgrade 'zlib>=1.4-r0' 'libcrypto3>=3.5.9-r2' 'libssl3>=3.5.9-r2'
+RUN apk add --no-cache --upgrade \
+    'busybox>=1.37.0-r32' 'busybox-binsh>=1.37.0-r32' 'ssl_client>=1.37.0-r32' \
+    'zlib>=1.4-r0' 'libcrypto3>=3.5.10-r0' 'libssl3>=3.5.10-r0'
 RUN mkdir -p /app/site /data && chown -R 1000:1000 /app /data
 WORKDIR /app
 

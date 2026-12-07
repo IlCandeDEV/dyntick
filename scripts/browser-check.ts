@@ -1375,6 +1375,7 @@ try {
   await page.keyboard.press("ArrowUp");
   equal(await page.evaluate(() => window.scrollY), 0);
   await page.emulateMedia({ reducedMotion: null });
+  await waitForEntrance(page.locator("#panel-settings"));
   await shortcuts.getByText("Start / pause the Clock", { exact: true }).waitFor();
   await shortcuts.getByText("Reset the Clock", { exact: true }).waitFor();
   await shortcuts.locator('.study-card-note svg[data-icon="info"]').waitFor();
@@ -1384,11 +1385,13 @@ try {
     return card?.nextElementSibling === settings.querySelector(".keyboard-tips") &&
       form?.lastElementChild?.classList.contains("settings-footer") === true;
   }), "Settings end with the preference actions and the shortcuts sit outside the settings card");
-  ok(await page.locator(".settings-surface").evaluate((card) => {
+  const settingsLayout = await page.locator(".settings-surface").evaluate((card) => {
     const settings = card.getBoundingClientRect();
     const topbar = document.querySelector(".topbar")!.getBoundingClientRect();
-    return settings.width === 1136 && Math.abs(settings.left - topbar.left) < 1;
-  }), "Settings use the shared 1136px desktop width");
+    return { width: settings.width, leftOffset: settings.left - topbar.left };
+  });
+  ok(settingsLayout.width === 1136 && Math.abs(settingsLayout.leftOffset) < 1,
+    `Settings use the shared 1136px desktop width: ${JSON.stringify(settingsLayout)}`);
   deepEqual(await page.locator(".settings-category > h3").allTextContents(), ["General", "Pomodoro", "Activity", "Planning"]);
   await page.locator('.duration-note svg[data-icon="info"]').waitFor();
   await page.getByRole("region", { name: "General", exact: true }).getByRole("combobox", { name: "Appearance" }).waitFor();
