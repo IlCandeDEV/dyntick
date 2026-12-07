@@ -1,5 +1,5 @@
-import { FIRST_ACTIVITY_YEAR, isActivityYear, type FocusCompletion } from "./timer.ts";
-import { readStorage, type StorageLike } from "./storage.ts";
+import { smoothTrendPath } from "./chart.ts";
+import { FIRST_ACTIVITY_YEAR, isActivityYear, type CompletedBreak, type FocusCompletion } from "./timer.ts";
 
 export const ACTIVITY_KEY = "dyntick.activity.v1";
 export const ACTIVITY_MINUTE_LEVELS = [0, 1, 25, 50, 100] as const;
@@ -231,18 +231,25 @@ export function monthlyFocus(days: Record<string, ActivityDay>, today: string, p
     windowTotal += value - (minutes[index - 7] ?? 0);
     return windowTotal / Math.min(index + 1, 7);
   });
-  const record = bestStudyDay(days, today)?.minutes ?? 0;
+  const record = Math.max(0, ...minutes);
   return { first, monthKey, daysInMonth, minutes, averages, record };
 }
 
 export interface FocusInterval {
   startMinute: number;
   endMinute: number;
+  sessions: number;
+  focusMinutes: number;
+  breakMinutes: number;
 }
 
 export interface StudyTimeRange {
   startAt: number;
   endAt: number;
+}
+
+export interface RecordedBreak extends StudyTimeRange {
+  mode: CompletedBreak["mode"] | null;
 }
 
 function focusTimePercentile(minuteWeights: readonly number[], target: number): number {
@@ -272,7 +279,7 @@ export function monthlyFocusTimeline(activity: StudyActivity, today: string, per
 
   // Clip to the displayed month and split at midnight and local clock changes.
   const forEachMinute = (range: StudyTimeRange, visit: (day: number, hour: number, startMinute: number,
-    endMinute: number, elapsedMs: number) => void) => {
+    endMinute: number, startAt: number, endAt: number) => void) => {
     const limit = Math.min(range.endAt, endAt);
     let cursor = Math.max(range.startAt, startAt);
     while (cursor < limit) {
@@ -284,7 +291,7 @@ export function monthlyFocusTimeline(activity: StudyActivity, today: string, per
       const boundary = (Math.floor(cursor / minuteMs) + 1) * minuteMs;
       const end = Math.min(limit, boundary);
       const endMinute = wallMinute + (end === boundary ? 1 : (end % minuteMs) / minuteMs);
-      visit(day, hour, startMinute, endMinute, end - cursor);
+      visit(day, hour, startMinute, endMinute, cursor, end);
       cursor = end;
     }
   };
@@ -295,7 +302,8 @@ export function monthlyFocusTimeline(activity: StudyActivity, today: string, per
     const range = { startAt: completedAt - minutes * minuteMs, endAt: completedAt };
     if (!nearMonth(range.startAt, range.endAt)) continue;
     ranges.push({ ...range, isBreak: false });
-    forEachMinute(range, (day, hour, startMinute, _end, elapsedMs) => {
+    forEachMinute(range, (day, hour, startMinute, _end, start, end) => {
+      const elapsedMs = end - start;
       hourlyMs[hour] += elapsedMs;
       dailyMs[day] += elapsedMs;
       minuteWeights[Math.floor(startMinute)] += elapsedMs;
@@ -305,30 +313,60 @@ export function monthlyFocusTimeline(activity: StudyActivity, today: string, per
   // History recorded before break tracking only has focus times. Join nearby
   // intervals using the configured break lengths and a minute to start the timer.
   ranges.sort((a, b) => a.startAt - b.startAt);
-  const blocks: typeof ranges = [];
+  const blocks: (StudyTimeRange & { endsWithBreak: boolean; focusRanges: StudyTimeRange[] })[] = [];
   for (const range of ranges) {
     const block = blocks.at(-1);
-    const gap = block?.isBreak || range.isBreak ? minuteMs : maxGap;
+    const gap = block?.endsWithBreak || range.isBreak ? minuteMs : maxGap;
     if (!block || range.startAt > block.endAt + gap) {
-      blocks.push({ ...range });
-    } else if (range.endAt > block.endAt) {
+      blocks.push({
+        startAt: range.startAt, endAt: range.endAt,
+        endsWithBreak: range.isBreak, focusRanges: range.isBreak ? [] : [range],
+      });
+      continue;
+    }
+    if (!range.isBreak) block.focusRanges.push(range);
+    if (range.endAt > block.endAt) {
       block.endAt = range.endAt;
-      block.isBreak = range.isBreak;
+      block.endsWithBreak = range.isBreak;
     }
   }
 
   for (const block of blocks) {
-    let fragment: FocusInterval | undefined;
+    if (!block.focusRanges.length) continue;
+    let fragment: Pick<FocusInterval, "startMinute" | "endMinute"> | undefined;
     let fragmentDay = -1;
-    forEachMinute(block, (day, _hour, startMinute, endMinute) => {
+    let fragmentStart = 0;
+    const addFragment = (end: number) => {
+      if (!fragment) return;
+      let sessions = 0;
+      let focusMs = 0;
+      let coveredUntil = fragmentStart;
+      for (const { startAt, endAt } of block.focusRanges) {
+        const start = Math.max(startAt, fragmentStart);
+        const stop = Math.min(endAt, end);
+        if (stop <= start) continue;
+        sessions++;
+        // The ranges are sorted by start time. Count overlapping focus time once.
+        focusMs += Math.max(0, stop - Math.max(start, coveredUntil));
+        coveredUntil = Math.max(coveredUntil, stop);
+      }
+      if (!sessions) return;
+      days[fragmentDay].push({
+        ...fragment, sessions, focusMinutes: focusMs / minuteMs,
+        breakMinutes: (end - fragmentStart - focusMs) / minuteMs,
+      });
+    };
+    forEachMinute(block, (day, _hour, startMinute, endMinute, start) => {
       if (fragment && fragmentDay === day && fragment.endMinute === startMinute) {
         fragment.endMinute = endMinute;
       } else {
+        addFragment(start);
         fragment = { startMinute, endMinute };
         fragmentDay = day;
-        days[day].push(fragment);
+        fragmentStart = start;
       }
     });
+    addFragment(Math.min(block.endAt, endAt));
   }
 
   for (const intervals of days) intervals.sort((a, b) => a.startMinute - b.startMinute || a.endMinute - b.endMinute);
@@ -341,58 +379,7 @@ export function monthlyFocusTimeline(activity: StudyActivity, today: string, per
 }
 
 export function focusAveragePath(values: readonly number[], axisMax: number): string {
-  if (values.length === 0) return "";
   const levels = values.map((value) => 100 * (1 - value / axisMax));
   if (levels.length === 1) return `M 0.28 ${levels[0]} H 0.72`;
-
-  const slopes = levels.map((level, index) => {
-    const before = level - (levels[index - 1] ?? level);
-    const after = (levels[index + 1] ?? level) - level;
-    // Share a tangent across each point and flatten it at changes in direction.
-    return before * after > 0 ? 2 * before * after / (before + after) : 0;
-  });
-  const segments = levels.slice(1).map((end, index) => {
-    const x = index + 0.5;
-    const startControl = levels[index] + slopes[index] / 3;
-    const endControl = end - slopes[index + 1] / 3;
-    return `C ${x + 1 / 3} ${startControl} ${x + 2 / 3} ${endControl} ${x + 1} ${end}`;
-  });
-  return [`M 0.5 ${levels[0]}`, ...segments].join(" ");
-}
-
-export function sameActivity(left: StudyActivity, right: StudyActivity): boolean {
-  const leftIds = Object.keys(left.entries);
-  const rightIds = Object.keys(right.entries);
-  return leftIds.length === rightIds.length && leftIds.every((id) => {
-    const a = left.entries[id];
-    const b = Object.hasOwn(right.entries, id) ? right.entries[id] : undefined;
-    return b !== undefined && a.completedAt === b.completedAt && a.minutes === b.minutes;
-  });
-}
-
-/** Canonical ordering avoids storage events caused only by different merge order. */
-export function serializeActivity(activity: StudyActivity): string {
-  const entries = Object.fromEntries(Object.keys(activity.entries).sort().map((id) => {
-    const completion = activity.entries[id];
-    return [id, { id, completedAt: completion.completedAt, minutes: completion.minutes }];
-  }));
-  return JSON.stringify({ version: 1, entries });
-}
-
-/** Read before writing so a tab never knowingly overwrites another tab's sessions. */
-export function persistActivity(
-  activity: StudyActivity,
-  storage: StorageLike | null,
-): { activity: StudyActivity; persisted: boolean } {
-  const raw = readStorage(storage, ACTIVITY_KEY);
-  const merged = mergeActivity(activity, parseActivity(raw));
-  const serialized = serializeActivity(merged);
-  if (raw === serialized) return { activity: merged, persisted: true };
-  try {
-    if (!storage) return { activity: merged, persisted: false };
-    storage.setItem(ACTIVITY_KEY, serialized);
-    return { activity: merged, persisted: true };
-  } catch {
-    return { activity: merged, persisted: false };
-  }
+  return smoothTrendPath(levels.map((y, index) => ({ x: index + 0.5, y })));
 }

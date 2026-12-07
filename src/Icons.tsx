@@ -3,8 +3,8 @@ import type { SVGProps } from "react";
 export type IconName =
   | "timer" | "play" | "pause" | "reset" | "settings" | "sun" | "moon"
   | "sound" | "muted" | "arrow" | "check" | "close" | "lifebuoy" | "cup" | "display"
-  | "book" | "spark" | "chevron" | "activity" | "calendar" | "calendar-pending" | "keyboard" | "globe" | "repeat"
-  | "planning" | "snow" | "waves" | "plus" | "minus" | "grip" | "pencil" | "info" | "flame" | "trophy" | "lock" | "graduation-cap"
+  | "book" | "spark" | "chevron" | "dashboard" | "activity" | "calendar" | "calendar-pending" | "keyboard" | "globe" | "repeat"
+  | "planning" | "snow" | "waves" | "plus" | "minus" | "grip" | "pencil" | "info" | "flame" | "trophy" | "lock" | "graduation-cap" | "medal" | "scale"
   | "seed" | "germinating-seed" | "sprout" | "leafy-plant" | "flower-bud" | "flower" | "radiant-bloom";
 
 const calendarOutline = ["M8 2v4M16 2v4M3 10h18", "M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"];
@@ -18,6 +18,7 @@ const paths: Record<IconName, string[]> = {
     "M22 17.5a4.5 4.5 0 1 1-9 0 4.5 4.5 0 0 1 9 0ZM17.5 15.5v2l1.25 1",
   ],
   activity: [...calendarOutline, "m9 16 2 2 4-4"],
+  dashboard: ["M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"],
   planning: ["M3 12h18M5 5v14M12 2v20M19 5v14"],
   snow: ["M12 2v20M3.34 7l17.32 10M20.66 7 3.34 17", "m9 4 3 3 3-3m-6 16 3-3 3 3M4 10l4-1-1-4m10 14-1-4 4-1M4 14l4 1-1 4m10-14-1 4 4 1"],
   waves: [
@@ -52,6 +53,12 @@ const paths: Record<IconName, string[]> = {
   ],
   book: ["M12 6C8 3 4 4 2 5v14c3-1 6-1 10 1 4-2 7-2 10-1V5c-2-1-6-2-10 1ZM12 6v14"],
   "graduation-cap": ["m2.5 9.5 9.5-4.5 9.5 4.5-9.5 4.5-9.5-4.5Z", "M6.5 11.5v4.2c3.3 2.8 7.7 2.8 11 0v-4.2", "M21.5 9.5V16"],
+  scale: ["M12 3v17m-5 0h10M4 7h16", "m5.5 7-3 7h6l-3-7Zm13 0-3 7h6l-3-7Z"],
+  medal: [
+    "M10 10.4 6 3h4.5l4 7.6M14.5 10.6 18 3h-4.5L12 5.8",
+    "M17.5 15.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0Z",
+    "m10 15.5 1.4 1.4 2.6-2.7",
+  ],
   spark: ["m12 3 2.7 6.3L21 12l-6.3 2.7L12 21l-2.7-6.3L3 12l6.3-2.7L12 3Z"],
   flame: [
     "M12 22c3.9 0 7-3 7-7 0-2.7-1.4-5-3.5-6.8 0 1.6-.8 2.7-2 3.3C14 7.4 11.8 4 9 2c.4 5-4 8-4 13 0 4 3.1 7 7 7Z",
@@ -133,14 +140,21 @@ export function Icon({ name, className, ...props }: SVGProps<SVGSVGElement> & { 
   );
 }
 
+const brandOutline = "M16 9.5C12.2 6.7 8.3 6 3.75 7.25v16.5c4.55-1.25 8.45-.55 12.25 2.25 3.8-2.8 7.7-3.5 12.25-2.25V9.1c0-1.4-.53-1.88-1.6-1.16-1.63 1.09-2.86 2.83-4.09 4.57q-.43.6-.92.1l-2.29-2.29M16 9.5V26";
+const brandStrokeWidth = 2.25;
+
+export function brandFaviconHref(color: string) {
+  const icon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="${color}"
+    stroke-width="${brandStrokeWidth}" stroke-linecap="round" stroke-linejoin="round"><path d="${brandOutline}"/></svg>`;
+  return `data:image/svg+xml,${encodeURIComponent(icon)}`;
+}
+
 export function BrandMark() {
   return (
     <svg className="ui-icon brand-symbol" data-icon="brand" width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="currentColor"
-      strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      strokeWidth={brandStrokeWidth} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <g className="icon-motion">
-      <path d="M16 10C12 7.1 7.8 6.5 3 7.6v17.3c4.8-1.1 9-.5 13 2.4 3.2-2.3 6.9-3.2 11.5-2.6V17" />
-      <path d="M16 27.3V10c1-.8 2.2-1.5 3.5-2M7.7 12.7l3.6.6M7.7 17.6l3.6.6" />
-      <path d="m22 9.5 2.8 2.8L30 6.4" />
+        <path d={brandOutline} />
       </g>
     </svg>
   );

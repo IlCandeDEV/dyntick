@@ -1,4 +1,4 @@
-import type { CreditSystem, DateFormat } from "./planning.ts";
+import type { CreditSystem, DateFormat, GradeSystem } from "./planning.ts";
 
 export type Mode = "focus" | "shortBreak" | "longBreak";
 export type TimerStatus = "idle" | "running" | "paused" | "completed";
@@ -59,9 +59,11 @@ export interface Preferences extends TimerDurations {
   longBreakInterval: number;
   durationProportions: TimerDurations | null;
   soundEnabled: boolean;
+  notificationsEnabled: boolean;
   theme: ThemeMode;
   language: Language;
   creditSystem: CreditSystem;
+  gradeSystem: GradeSystem;
   dateFormat: DateFormat;
   hourFormat: HourFormat;
   activityYear: number | null;
@@ -89,9 +91,11 @@ export const DEFAULT_PREFERENCES: Readonly<Preferences> = Object.freeze({
   longBreakInterval: 4,
   durationProportions: null,
   soundEnabled: true,
-  theme: "system",
+  notificationsEnabled: false,
+  theme: "dark",
   language: "en",
   creditSystem: "CFU",
+  gradeSystem: "free",
   dateFormat: "dmy",
   hourFormat: "24h",
   activityYear: null,
@@ -253,12 +257,6 @@ export function updateDurations(state: TimerState, preferences: Preferences): Ti
   return current.status === "idle"
     ? createTimer(preferences, current.mode, current.completedFocuses, current.completionId, current.lastFocusCompletion, breakProgress(current))
     : current;
-}
-
-export function sessionNumber(state: TimerState, preferences: Preferences): number {
-  const completedCurrent = state.mode !== "focus" || state.status === "completed";
-  const index = Math.max(0, state.completedFocuses - (completedCurrent ? 1 : 0));
-  return (index % preferences.longBreakInterval) + 1;
 }
 
 export function formatTime(milliseconds: number): string {

@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { createApplication, type ApplicationOptions } from "../server/app.ts";
 import { createTimer, DEFAULT_PREFERENCES, pauseTimer, startTimer } from "../src/timer.ts";
 import type { Snapshot } from "../src/protocol.ts";
-import { academicYearAt, DEFAULT_SESSION_MONTHS, formatExamDate, MAX_EXAM_CREDITS, MAX_EXAM_NAME_LENGTH, parseExamDate } from "../src/planning.ts";
+import { academicYearAt, DEFAULT_SESSION_MONTHS, formatExamDate, MAX_EXAM_CREDITS, MAX_EXAM_GRADE_LENGTH, MAX_EXAM_NAME_LENGTH, parseExamDate } from "../src/planning.ts";
 
 const origin = "http://dyntick.test:8080";
 const start = 1_800_000_000_000;
@@ -44,41 +44,51 @@ function fixture(fetchRelease?: ApplicationOptions["fetchRelease"]) {
   };
 }
 
-test("the latest release is shared across readers and refreshed after the cache expires", async () => {
+test("the latest release version and notes stay together across cache reads and refreshes", async () => {
   let calls = 0;
-  let tag: string | null = "v2.0.1";
+  const first = { version: "2.0.1", tag: "v2.0.1", notes: "- First release note." };
+  const next = { version: "2.0.2", tag: "2.0.2", notes: "- Next release note." };
+  let release: typeof first | null = first;
   const f = fixture((url, init) => {
     equal(url, "https://api.github.com/repos/IlCandeDEV/dyntick/releases/latest");
     equal(new Headers(init.headers).get("authorization"), null);
     ok(init.signal);
     calls++;
-    return Promise.resolve(tag ? Response.json({ tag_name: tag }) : new Response(null, { status: 503 }));
+    return Promise.resolve(release
+      ? Response.json({ tag_name: release.tag, body: release.notes })
+      : new Response(null, { status: 503 }));
   });
   const path = "/api/latest-release";
   const read = async () => (await f.request(path)).json();
   equal((await f.request(path, { method: "POST" })).status, 405);
   await f.state();
   equal(calls, 0, "Reading timer state must leave the release check idle");
-  deepEqual(await Promise.all([read(), read()]), [{ version: "2.0.1" }, { version: "2.0.1" }]);
+  deepEqual(await Promise.all([read(), read()]), [first, first]);
   equal(calls, 1);
   const hour = 60 * 60_000;
   f.setTime(start + hour - 1);
-  deepEqual(await read(), { version: "2.0.1" });
+  deepEqual(await read(), first);
   equal(calls, 1);
   f.setTime(start + hour);
-  tag = null;
-  deepEqual(await read(), { version: "2.0.1" });
-  deepEqual(await read(), { version: "2.0.1" });
+  release = null;
+  deepEqual(await read(), first);
+  deepEqual(await read(), first);
   equal(calls, 2, "An upstream failure must not make every request retry");
   f.setTime(start + hour + 5 * 60_000);
-  tag = "2.0.2";
-  deepEqual(await read(), { version: "2.0.2" });
+  release = next;
+  deepEqual(await read(), next);
   equal(calls, 3);
 });
 
-test("the release check records no version when the upstream tag is invalid", async () => {
-  const f = fixture(() => Promise.resolve(Response.json({ tag_name: "2.0.1-rc.1" })));
-  deepEqual(await (await f.request("/api/latest-release")).json(), { version: null });
+test("the release check ignores invalid tags and accepts stable releases with no notes", async () => {
+  let tag = "2.0.1-rc.1";
+  let body = "- A preview note.";
+  const f = fixture(() => Promise.resolve(Response.json({ tag_name: tag, body })));
+  deepEqual(await (await f.request("/api/latest-release")).json(), { version: null, tag: null, notes: null });
+  f.setTime(start + 5 * 60_000);
+  tag = "2.0.1";
+  body = "  ";
+  deepEqual(await (await f.request("/api/latest-release")).json(), { version: "2.0.1", tag, notes: null });
   equal((await f.state()).revision, 0);
 });
 
@@ -87,6 +97,7 @@ test("a new SQLite instance starts with English defaults and a stable server ide
   const first = await f.state();
   equal(first.schemaVersion, 2);
   deepEqual(first.preferences, DEFAULT_PREFERENCES);
+  equal(first.preferences.theme, "dark");
   equal(first.timer.status, "idle");
   equal(first.timer.remainingMs, 25 * 60_000);
   equal(first.initialized, false);
@@ -96,6 +107,30 @@ test("a new SQLite instance starts with English defaults and a stable server ide
   equal((await f.state()).revision, first.revision, "Read-only polling must not create revisions");
   f.reopen();
   equal((await f.state()).instanceId, first.instanceId);
+});
+
+test("desktop notifications default to off on upgrade and persist independently of sound and timer state", async () => {
+  const f = fixture();
+  await f.apply({ type: "preferences", patch: { soundEnabled: false } });
+  const running = await f.apply({ type: "start" });
+  const legacy = new Database(join(f.directory, "dyntick.sqlite"));
+  legacy.exec(`
+    UPDATE study_state SET preferences = json_remove(preferences, '$.notificationsEnabled');
+    PRAGMA user_version = 13;
+  `);
+  legacy.close();
+  f.reopen();
+  equal((await f.state()).preferences.notificationsEnabled, false);
+  equal((await f.action({ type: "preferences", patch: { notificationsEnabled: "yes" } })).status, 400);
+  const enabled = await f.apply({ type: "preferences", patch: { notificationsEnabled: true } });
+  equal(enabled.preferences.notificationsEnabled, true);
+  equal(enabled.preferences.soundEnabled, false);
+  deepEqual(enabled.timer, running.timer);
+  f.reopen();
+  equal((await f.state()).preferences.notificationsEnabled, true);
+  const disabled = await f.apply({ type: "preferences", patch: { notificationsEnabled: false } });
+  equal(disabled.preferences.notificationsEnabled, false);
+  deepEqual(disabled.timer, running.timer);
 });
 
 test("preferences and a running timer survive closing and reopening the database", async () => {
@@ -175,7 +210,7 @@ test("a long break follows the configured number of completed sessions and start
     equal(pause.timer.mode, index === 0 ? "shortBreak" : "longBreak");
     equal(pause.timer.durationMs, (index === 0 ? 5 : 15) * 60_000);
     deepEqual(pause.cycleBreaks, cycleBreaks);
-    cycleBreaks.push({ startAt: focus.timer.endAt!, endAt: pause.timer.endAt! });
+    cycleBreaks.push({ startAt: focus.timer.endAt!, endAt: pause.timer.endAt!, mode: pause.timer.mode === "shortBreak" ? "shortBreak" : "longBreak" });
     f.setTime(pause.timer.endAt!);
     breaks.push({ mode: pause.timer.mode, afterFocus: index + 1 });
     f.reopen();
@@ -192,6 +227,38 @@ test("a long break follows the configured number of completed sessions and start
   equal(nextCycle.timer.completedFocuses, 0);
   deepEqual(nextCycle.timer.completedBreaks, []);
   deepEqual(nextCycle.cycleBreaks, cycleBreaks);
+});
+
+test("break history preserves older records and tracks completed manual breaks once", async () => {
+  const f = fixture();
+  const legacy = new Database(join(f.directory, "dyntick.sqlite"));
+  legacy.exec("ALTER TABLE cycle_breaks DROP COLUMN mode; PRAGMA user_version = 14;");
+  const older = { startAt: start - 300_000, endAt: start, mode: null };
+  legacy.query("INSERT INTO cycle_breaks (completion_id, start_at, end_at) VALUES (?, ?, ?)")
+    .run(0, older.startAt, older.endAt);
+  legacy.close();
+  f.reopen();
+  deepEqual((await f.state()).cycleBreaks, [older]);
+
+  await f.apply({ type: "mode", mode: "shortBreak" });
+  await f.apply({ type: "start" });
+  await f.apply({ type: "reset" });
+  deepEqual((await f.state()).cycleBreaks, [older]);
+  const short = await f.apply({ type: "start" });
+  f.setTime(short.timer.endAt!);
+  await f.state();
+  await f.apply({ type: "mode", mode: "longBreak" });
+  const long = await f.apply({ type: "start" });
+  f.setTime(long.timer.endAt!);
+  await f.state();
+  f.reopen();
+  const state = await f.state();
+  deepEqual(state.cycleBreaks, [
+    older,
+    { startAt: start, endAt: short.timer.endAt, mode: "shortBreak" },
+    { startAt: short.timer.endAt, endAt: long.timer.endAt, mode: "longBreak" },
+  ]);
+  equal(Object.keys(state.activity.entries).length, 0);
 });
 
 test("language, theme and future durations preserve running and paused sessions", async () => {
@@ -225,13 +292,13 @@ test("an existing database adds exam planning and preserves its running timer", 
   const created = await f.action(create, upgraded.revision, "add-systems");
   equal(created.status, 200);
   const added = await created.json() as Snapshot;
-  deepEqual(added.exams, [{ ...exam, credits: 0, examDate: null, completed: false }]);
+  deepEqual(added.exams, [{ ...exam, credits: 0, examDate: null, completed: false, grade: null }]);
   const duplicate = await f.action(create, upgraded.revision, "add-systems");
   equal(duplicate.status, 200);
   equal((await duplicate.json() as Snapshot).revision, added.revision);
 
   const winter = await f.apply({ type: "exam.update", id: exam.id, patch: { session: "winter" } });
-  deepEqual(winter.exams, [{ ...exam, session: "winter", credits: 0, examDate: null, completed: false }]);
+  deepEqual(winter.exams, [{ ...exam, session: "winter", credits: 0, examDate: null, completed: false, grade: null }]);
   const stale = await f.action({ type: "exam.update", id: exam.id, patch: { session: "resit" } }, added.revision);
   equal(stale.status, 409);
   const renamed = await f.apply({ type: "exam.update", id: exam.id, patch: { name: "Computer Systems" } });
@@ -254,18 +321,18 @@ test("existing exams get zero credits without losing their planning or request h
   const saved = await f.action(create, revision, "existing-exam");
   equal(saved.status, 200);
   const legacy = new Database(join(f.directory, "dyntick.sqlite"));
-  legacy.exec("ALTER TABLE exams DROP COLUMN credits; ALTER TABLE exams DROP COLUMN exam_date; ALTER TABLE exams DROP COLUMN completed; PRAGMA user_version = 1;");
+  legacy.exec("ALTER TABLE exams DROP COLUMN grade; ALTER TABLE exams DROP COLUMN credits; ALTER TABLE exams DROP COLUMN exam_date; ALTER TABLE exams DROP COLUMN completed; PRAGMA user_version = 1;");
   const legacyFingerprint = new Bun.CryptoHasher("sha256").update(JSON.stringify({ revision, action: create })).digest("hex");
   legacy.query("UPDATE requests SET fingerprint = ? WHERE id = ?").run(legacyFingerprint, "existing-exam");
   legacy.close();
   f.reopen();
-  deepEqual((await f.state()).exams, [{ ...exam, credits: 0, examDate: null, completed: false }]);
+  deepEqual((await f.state()).exams, [{ ...exam, credits: 0, examDate: null, completed: false, grade: null }]);
   equal((await f.action(create, revision, "existing-exam")).status, 200);
 
   await f.apply({ type: "exam.update", id: exam.id, patch: { credits: MAX_EXAM_CREDITS } });
   await f.apply({ type: "exam.update", id: exam.id, patch: { session: "summer" } });
   f.reopen();
-  deepEqual((await f.state()).exams, [{ ...exam, session: "summer", credits: MAX_EXAM_CREDITS, examDate: null, completed: false }]);
+  deepEqual((await f.state()).exams, [{ ...exam, session: "summer", credits: MAX_EXAM_CREDITS, examDate: null, completed: false, grade: null }]);
   const reset = await f.apply({ type: "exam.update", id: exam.id, patch: { credits: 0 } });
   equal(reset.exams[0].credits, 0);
 });
@@ -293,7 +360,7 @@ test("a version 2 plan keeps its exams and timer when the credit range is widene
 
   f.reopen();
   const migrated = await f.state();
-  deepEqual(migrated.exams, [{ ...exam, examDate: null, completed: false }]);
+  deepEqual(migrated.exams, [{ ...exam, examDate: null, completed: false, grade: null }]);
   deepEqual(migrated.preferences, running.preferences);
   deepEqual(migrated.timer, running.timer);
   equal(migrated.revision, running.revision);
@@ -309,7 +376,7 @@ test("a version 2 plan keeps its exams and timer when the credit range is widene
   f.reopen();
   const saved = await f.state();
   equal(saved.preferences.creditSystem, "CATS");
-  deepEqual(saved.exams, [{ ...exam, credits: MAX_EXAM_CREDITS, examDate: null, completed: false }]);
+  deepEqual(saved.exams, [{ ...exam, credits: MAX_EXAM_CREDITS, examDate: null, completed: false, grade: null }]);
 });
 
 test("exam dates are optional calendar dates and survive migration, changes of session and restarts", async () => {
@@ -319,10 +386,10 @@ test("exam dates are optional calendar dates and survive migration, changes of s
   const revision = (await f.state()).revision;
   equal((await f.action(create, revision, "before-exam-dates")).status, 200);
   const database = new Database(join(f.directory, "dyntick.sqlite"));
-  database.exec("ALTER TABLE exams DROP COLUMN exam_date; ALTER TABLE exams DROP COLUMN completed; PRAGMA user_version = 3;");
+  database.exec("ALTER TABLE exams DROP COLUMN grade; ALTER TABLE exams DROP COLUMN exam_date; ALTER TABLE exams DROP COLUMN completed; PRAGMA user_version = 3;");
   database.close();
   f.reopen();
-  deepEqual((await f.state()).exams, [{ ...exam, examDate: null, completed: false }]);
+  deepEqual((await f.state()).exams, [{ ...exam, examDate: null, completed: false, grade: null }]);
   equal((await f.action(create, revision, "before-exam-dates")).status, 200);
 
   for (const examDate of ["2026-02-29", "2028-04-31", "2028-2-29", "0000-02-29", "2028-02-29T00:00:00Z", 20280229]) {
@@ -335,9 +402,9 @@ test("exam dates are optional calendar dates and survive migration, changes of s
   await f.apply({ type: "exam.update", id: exam.id, patch: { examDate } });
   await f.apply({ type: "exam.update", id: exam.id, patch: { session: "resit" } });
   f.reopen();
-  deepEqual((await f.state()).exams[0], { ...exam, session: "resit", examDate, completed: false });
+  deepEqual((await f.state()).exams[0], { ...exam, session: "resit", examDate, completed: false, grade: null });
   const cleared = await f.apply({ type: "exam.update", id: exam.id, patch: { examDate: null } });
-  deepEqual(cleared.exams[0], { ...exam, session: "resit", examDate: null, completed: false });
+  deepEqual(cleared.exams[0], { ...exam, session: "resit", examDate: null, completed: false, grade: null });
 });
 
 test("exam completion persists through restart and can be undone without changing exam details", async () => {
@@ -346,12 +413,12 @@ test("exam completion persists through restart and can be undone without changin
   await f.apply({ type: "exam.create", exam });
   const running = await f.apply({ type: "start" });
   const database = new Database(join(f.directory, "dyntick.sqlite"));
-  database.exec("ALTER TABLE exams DROP COLUMN completed; PRAGMA user_version = 7;");
+  database.exec("ALTER TABLE exams DROP COLUMN grade; ALTER TABLE exams DROP COLUMN completed; PRAGMA user_version = 7;");
   database.close();
   f.reopen();
 
   const migrated = await f.state();
-  deepEqual(migrated.exams, [{ ...exam, completed: false }]);
+  deepEqual(migrated.exams, [{ ...exam, completed: false, grade: null }]);
   equal(migrated.revision, running.revision);
   for (const completed of [null, 1, "true"]) {
     equal((await f.action({ type: "exam.create", exam: { ...exam, completed } })).status, 400);
@@ -362,15 +429,70 @@ test("exam completion persists through restart and can be undone without changin
   equal(response.status, 200);
   f.reopen();
   const saved = await f.state();
-  deepEqual(saved.exams, [{ ...exam, completed: true }]);
+  deepEqual(saved.exams, [{ ...exam, completed: true, grade: null }]);
   deepEqual(saved.timer, running.timer);
   const replay = await f.action(mark, migrated.revision, "complete-exam");
   equal(replay.status, 200);
   equal((await replay.json() as Snapshot).revision, saved.revision);
   const restored = await f.apply({ type: "exam.update", id: exam.id, patch: { completed: false } });
-  deepEqual(restored.exams, [{ ...exam, completed: false }]);
+  deepEqual(restored.exams, [{ ...exam, completed: false, grade: null }]);
   const added = await f.apply({ type: "exam.create", exam: { ...exam, id: "already-completed", completed: true } });
   equal(added.exams[1].completed, true);
+});
+
+test("completed exam grades migrate, persist, and can be edited or cleared", async () => {
+  const f = fixture();
+  const exam = { id: "graded-exam", name: "Calculus", academicYear: 2026, session: "winter", completed: true };
+  await f.apply({ type: "exam.create", exam });
+  const database = new Database(join(f.directory, "dyntick.sqlite"));
+  database.exec("ALTER TABLE exams DROP COLUMN grade; PRAGMA user_version = 11;");
+  database.close();
+  f.reopen();
+
+  const migrated = await f.state();
+  const expected = { ...exam, credits: 0, examDate: null, grade: null };
+  deepEqual(migrated.exams, [expected]);
+  for (const grade of [30, "x".repeat(MAX_EXAM_GRADE_LENGTH + 1)]) {
+    equal((await f.action({ type: "exam.update", id: exam.id, patch: { grade } })).status, 400);
+    equal((await f.action({ type: "exam.create", exam: { ...exam, id: "other", grade } })).status, 400);
+  }
+  equal((await f.state()).revision, migrated.revision);
+
+  await f.apply({ type: "exam.update", id: exam.id, patch: { grade: "  30 e lode  " } });
+  f.reopen();
+  deepEqual((await f.state()).exams, [{ ...expected, grade: "30 e lode" }]);
+  const reopened = await f.apply({ type: "exam.update", id: exam.id, patch: { completed: false, session: "summer" } });
+  deepEqual(reopened.exams, [{ ...expected, completed: false, session: "summer", grade: "30 e lode" }]);
+  const completed = await f.apply({ type: "exam.update", id: exam.id, patch: { completed: true } });
+  equal(completed.exams[0].grade, "30 e lode");
+  const edited = await f.apply({ type: "exam.update", id: exam.id, patch: { grade: "28/30" } });
+  equal(edited.exams[0].grade, "28/30");
+  const cleared = await f.apply({ type: "exam.update", id: exam.id, patch: { grade: null } });
+  equal(cleared.exams[0].grade, null);
+
+  const added = await f.apply({ type: "exam.create", exam: { ...exam, id: "letter-grade", grade: "A-" } });
+  equal(added.exams[1].grade, "A-");
+});
+
+test("the grade system is saved independently of existing grades and defaults for older databases", async () => {
+  const f = fixture();
+  await f.apply({ type: "exam.create", exam: { id: "graded", name: "Calculus", academicYear: 2026, session: "winter", completed: true, grade: "30 e lode" } });
+  const before = await f.state();
+  const database = new Database(join(f.directory, "dyntick.sqlite"));
+  database.exec("UPDATE study_state SET preferences = json_remove(preferences, '$.gradeSystem'); PRAGMA user_version = 12;");
+  database.close();
+  f.reopen();
+
+  const migrated = await f.state();
+  equal(migrated.preferences.gradeSystem, "free");
+  equal(migrated.revision, before.revision);
+  deepEqual(migrated.exams, before.exams);
+  equal((await f.action({ type: "preferences", patch: { gradeSystem: "unknown" } })).status, 400);
+  await f.apply({ type: "preferences", patch: { gradeSystem: "letter" } });
+  f.reopen();
+  const saved = await f.state();
+  equal(saved.preferences.gradeSystem, "letter");
+  deepEqual(saved.exams, before.exams);
 });
 
 test("the numeric date formats map to the same calendar date and validate the entered day and month", () => {
@@ -396,7 +518,7 @@ test("an existing installation defaults to European dates and preserves its exam
   await f.apply({ type: "exam.create", exam });
   const running = await f.apply({ type: "start" });
   const database = new Database(join(f.directory, "dyntick.sqlite"));
-  database.exec("ALTER TABLE exams DROP COLUMN completed; UPDATE study_state SET preferences = json_remove(preferences, '$.dateFormat'); PRAGMA user_version = 4;");
+  database.exec("ALTER TABLE exams DROP COLUMN grade; ALTER TABLE exams DROP COLUMN completed; UPDATE study_state SET preferences = json_remove(preferences, '$.dateFormat'); PRAGMA user_version = 4;");
   database.close();
   f.reopen();
   const migrated = await f.state();
@@ -408,7 +530,7 @@ test("an existing installation defaults to European dates and preserves its exam
     f.reopen();
     const saved = await f.state();
     equal(saved.preferences.dateFormat, dateFormat);
-    deepEqual(saved.exams, [{ ...exam, completed: false }]);
+    deepEqual(saved.exams, [{ ...exam, completed: false, grade: null }]);
     deepEqual(saved.timer, running.timer);
   }
 });
@@ -417,7 +539,7 @@ test("the hour format migrates to 24-hour time and persists without changing a r
   const f = fixture();
   const { timer } = await f.apply({ type: "start" });
   const database = new Database(join(f.directory, "dyntick.sqlite"));
-  database.exec("UPDATE study_state SET preferences = json_remove(preferences, '$.hourFormat'); PRAGMA user_version = 9;");
+  database.exec("ALTER TABLE exams DROP COLUMN grade; UPDATE study_state SET preferences = json_remove(preferences, '$.hourFormat'); PRAGMA user_version = 9;");
   database.close();
   f.reopen();
 
@@ -438,7 +560,7 @@ test("timer proportions persist without rounding drift or interrupting a running
   const f = fixture();
   const { timer } = await f.apply({ type: "start" });
   const database = new Database(join(f.directory, "dyntick.sqlite"));
-  database.exec("UPDATE study_state SET preferences = json_remove(preferences, '$.durationProportions'); PRAGMA user_version = 10;");
+  database.exec("ALTER TABLE exams DROP COLUMN grade; UPDATE study_state SET preferences = json_remove(preferences, '$.durationProportions'); PRAGMA user_version = 10;");
   database.close();
   f.reopen();
   equal((await f.state()).preferences.durationProportions, null);
@@ -463,7 +585,7 @@ test("the default activity year migrates, persists and can be cleared without in
   const f = fixture();
   const running = await f.apply({ type: "start" });
   const database = new Database(join(f.directory, "dyntick.sqlite"));
-  database.exec("ALTER TABLE exams DROP COLUMN completed; UPDATE study_state SET preferences = json_remove(preferences, '$.activityYear'); PRAGMA user_version = 5;");
+  database.exec("ALTER TABLE exams DROP COLUMN grade; ALTER TABLE exams DROP COLUMN completed; UPDATE study_state SET preferences = json_remove(preferences, '$.activityYear'); PRAGMA user_version = 5;");
   database.close();
   f.reopen();
   const migrated = await f.state();
@@ -485,7 +607,7 @@ test("a saved default before launch returns to the current year when the databas
   const f = fixture();
   const running = await f.apply({ type: "start" });
   const database = new Database(join(f.directory, "dyntick.sqlite"));
-  database.exec("ALTER TABLE exams DROP COLUMN completed; UPDATE study_state SET preferences = json_set(preferences, '$.activityYear', 2025); PRAGMA user_version = 6;");
+  database.exec("ALTER TABLE exams DROP COLUMN grade; ALTER TABLE exams DROP COLUMN completed; UPDATE study_state SET preferences = json_set(preferences, '$.activityYear', 2025); PRAGMA user_version = 6;");
   database.close();
   f.reopen();
   const migrated = await f.state();
@@ -497,17 +619,17 @@ test("the default planning year migrates, persists, and can be cleared with a ti
   const f = fixture();
   const running = await f.apply({ type: "start" });
   const database = new Database(join(f.directory, "dyntick.sqlite"));
-  database.exec("UPDATE study_state SET preferences = json_remove(preferences, '$.planningYear'); PRAGMA user_version = 8;");
+  database.exec("ALTER TABLE exams DROP COLUMN grade; UPDATE study_state SET preferences = json_remove(preferences, '$.planningYear'); PRAGMA user_version = 8;");
   database.close();
   f.reopen();
   deepEqual((await f.state()).preferences, running.preferences);
-  for (const planningYear of ["2026", 2026.5, 2025, 9999]) {
+  for (const planningYear of ["2026", 2026.5, 2024, 9999]) {
     equal((await f.action({ type: "preferences", patch: { planningYear } })).status, 400);
   }
-  await f.apply({ type: "preferences", patch: { planningYear: 2027 } });
+  await f.apply({ type: "preferences", patch: { planningYear: 2025 } });
   f.reopen();
   const saved = await f.state();
-  deepEqual(saved.preferences, { ...running.preferences, planningYear: 2027 });
+  deepEqual(saved.preferences, { ...running.preferences, planningYear: 2025 });
   deepEqual(saved.timer, running.timer);
   const cleared = await f.apply({ type: "preferences", patch: { planningYear: null } });
   deepEqual(cleared.preferences, running.preferences);
@@ -529,7 +651,7 @@ test("exam planning validates names, sessions, academic years and credits before
     equal((await f.action({ type: "exam.create", exam: { ...exam, credits } })).status, 400);
   }
   const atLimit = { ...exam, name: "W".repeat(MAX_EXAM_NAME_LENGTH), credits: MAX_EXAM_CREDITS };
-  deepEqual((await f.apply({ type: "exam.create", exam: atLimit })).exams, [{ ...atLimit, examDate: null, completed: false }]);
+  deepEqual((await f.apply({ type: "exam.create", exam: atLimit })).exams, [{ ...atLimit, examDate: null, completed: false, grade: null }]);
   equal((await f.action({ type: "exam.update", id: exam.id, patch: { name: `${atLimit.name}W` } })).status, 400);
   equal((await f.action({ type: "exam.update", id: exam.id, patch: { credits: MAX_EXAM_CREDITS + 1 } })).status, 400);
 
@@ -538,7 +660,7 @@ test("exam planning validates names, sessions, academic years and credits before
   db.query("UPDATE exams SET name = ? WHERE id = ?").run(legacyName, exam.id);
   db.close();
   const moved = await f.apply({ type: "exam.update", id: exam.id, patch: { session: "winter" } });
-  deepEqual(moved.exams, [{ ...exam, name: legacyName, session: "winter", credits: MAX_EXAM_CREDITS, examDate: null, completed: false }]);
+  deepEqual(moved.exams, [{ ...exam, name: legacyName, session: "winter", credits: MAX_EXAM_CREDITS, examDate: null, completed: false, grade: null }]);
   equal(academicYearAt(new Date(2027, 8, 30)), 2026);
   equal(academicYearAt(new Date(2027, 9, 1)), 2027);
 });
@@ -586,7 +708,7 @@ test("restoring preferences commits every exam period together", async () => {
   const saved = await result.json() as Snapshot;
   deepEqual(saved.sessionMonths, DEFAULT_SESSION_MONTHS);
   equal(saved.preferences.focusMinutes, DEFAULT_PREFERENCES.focusMinutes);
-  deepEqual(saved.exams, [{ ...exam, completed: false }]);
+  deepEqual(saved.exams, [{ ...exam, completed: false, grade: null }]);
   deepEqual(saved.timer, before.timer);
   equal(saved.revision, before.revision + 1);
   const retry = await f.action(restore, before.revision, "restore-months");

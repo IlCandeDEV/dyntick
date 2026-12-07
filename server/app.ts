@@ -1,7 +1,7 @@
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { extname, relative, resolve } from "node:path";
 import { parseActivity } from "../src/activity.ts";
-import { EXAM_MONTHS, EXAM_SESSIONS, isCreditSystem, isDateFormat, isExamDate, isExamMonth, isExamSession, isPlanningYear, MAX_EXAM_CREDITS, MAX_EXAM_NAME_LENGTH, type ExamSession } from "../src/planning.ts";
+import { EXAM_MONTHS, EXAM_SESSIONS, isCreditSystem, isDateFormat, isExamDate, isExamMonth, isExamSession, isGradeSystem, isPlanningYear, MAX_EXAM_CREDITS, MAX_EXAM_GRADE_LENGTH, MAX_EXAM_NAME_LENGTH, type ExamSession } from "../src/planning.ts";
 import type { Action } from "../src/protocol.ts";
 import { isActivityYear, isHourFormat, isLanguage, isTimerDurations, isTimerMinutes, MAX_CYCLE_SESSIONS, MODES, type Preferences } from "../src/timer.ts";
 import { StateConflict, StudyDatabase } from "./db.ts";
@@ -62,6 +62,14 @@ function examCompleted(value: unknown): boolean {
   throw new HttpError(400, "invalid_exam_completed");
 }
 
+function examGrade(value: unknown): string | null {
+  if (value === null) return null;
+  if (typeof value !== "string") throw new HttpError(400, "invalid_exam_grade");
+  const grade = value.trim();
+  if (grade.length > MAX_EXAM_GRADE_LENGTH) throw new HttpError(400, "invalid_exam_grade");
+  return grade || null;
+}
+
 function examMonths(value: unknown) {
   if (!Array.isArray(value) || value.length === 0 || value.length > EXAM_MONTHS.length ||
       !value.every(isExamMonth) || new Set(value).size !== value.length) {
@@ -83,7 +91,7 @@ function actionFrom(value: unknown): Action {
   }
   if (value.type === "exam.create" && object(value.exam)) {
     only(value, ["type", "exam"]);
-    only(value.exam, ["id", "name", "academicYear", "session", "credits", "examDate", "completed"]);
+    only(value.exam, ["id", "name", "academicYear", "session", "credits", "examDate", "completed", "grade"]);
     const { id: examId, name, academicYear, session } = value.exam;
     id(examId);
     if (typeof academicYear !== "number" || !integer(academicYear, 1000, 9998)) throw new HttpError(400, "invalid_academic_year");
@@ -91,11 +99,12 @@ function actionFrom(value: unknown): Action {
       ...("credits" in value.exam ? { credits: examCredits(value.exam.credits) } : {}),
       ...("examDate" in value.exam ? { examDate: examDate(value.exam.examDate) } : {}),
       ...("completed" in value.exam ? { completed: examCompleted(value.exam.completed) } : {}),
+      ...("grade" in value.exam ? { grade: examGrade(value.exam.grade) } : {}),
     } };
   }
   if (value.type === "exam.update" && object(value.patch)) {
     only(value, ["type", "id", "patch"]);
-    only(value.patch, ["name", "session", "credits", "examDate", "completed"]);
+    only(value.patch, ["name", "session", "credits", "examDate", "completed", "grade"]);
     id(value.id);
     if (Object.keys(value.patch).length === 0) throw new HttpError(400, "invalid_action");
     return { type: value.type, id: value.id, patch: {
@@ -104,6 +113,7 @@ function actionFrom(value: unknown): Action {
       ...("credits" in value.patch ? { credits: examCredits(value.patch.credits) } : {}),
       ...("examDate" in value.patch ? { examDate: examDate(value.patch.examDate) } : {}),
       ...("completed" in value.patch ? { completed: examCompleted(value.patch.completed) } : {}),
+      ...("grade" in value.patch ? { grade: examGrade(value.patch.grade) } : {}),
     } };
   }
   if (value.type === "exam.delete") {
@@ -120,14 +130,15 @@ function actionFrom(value: unknown): Action {
   if (value.type === "preferences" && object(value.patch)) {
     only(value, ["type", "patch", "sessionMonths"]);
     const patch = value.patch;
-    only(patch, ["focusMinutes", "shortBreakMinutes", "longBreakMinutes", "longBreakInterval", "soundEnabled", "theme",
-      "language", "creditSystem", "dateFormat", "hourFormat", "activityYear", "planningYear", "durationProportions"]);
+    only(patch, ["focusMinutes", "shortBreakMinutes", "longBreakMinutes", "longBreakInterval", "soundEnabled", "notificationsEnabled", "theme",
+      "language", "creditSystem", "gradeSystem", "dateFormat", "hourFormat", "activityYear", "planningYear", "durationProportions"]);
     for (const [key, next] of Object.entries(patch)) {
       const valid = key === "longBreakInterval" ? integer(next, 1, MAX_CYCLE_SESSIONS)
-        : key === "soundEnabled" ? typeof next === "boolean"
+        : key === "soundEnabled" || key === "notificationsEnabled" ? typeof next === "boolean"
         : key === "theme" ? next === "system" || next === "light" || next === "dark"
         : key === "language" ? isLanguage(next)
         : key === "creditSystem" ? isCreditSystem(next)
+        : key === "gradeSystem" ? isGradeSystem(next)
         : key === "dateFormat" ? isDateFormat(next)
         : key === "hourFormat" ? isHourFormat(next)
         : key === "activityYear" ? next === null || isActivityYear(next)
@@ -221,7 +232,7 @@ export function createApplication(options: ApplicationOptions) {
         }
         if (url.pathname === "/api/latest-release") {
           if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405, { Allow: "GET" });
-          return json({ version: await latestRelease() });
+          return json(await latestRelease() ?? { version: null, tag: null, notes: null });
         }
         if (url.pathname === "/api/action" || url.pathname === "/api/import") {
           if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405, { Allow: "POST" });

@@ -2,7 +2,7 @@ import { test } from "bun:test";
 import { deepEqual, equal, strictEqual } from "node:assert/strict";
 import {
   createTimer, DEFAULT_PREFERENCES, durationFor, formatTime, nextMode, pauseTimer,
-  remainingAt, resetTimer, selectMode, sessionNumber, settleTimer, startTimer, updateDurations,
+  remainingAt, resetTimer, selectMode, settleTimer, startTimer, updateDurations,
 } from "../src/timer.ts";
 
 const preferences = { ...DEFAULT_PREFERENCES };
@@ -80,11 +80,9 @@ test("four completed focuses lead to a long break, then a fresh cycle", () => {
   let timer = createTimer(preferences);
   let now = start;
   for (let index = 0; index < 4; index++) {
-    equal(sessionNumber(timer, preferences), index + 1);
     timer = startTimer(timer, preferences, now);
     now = timer.endAt!;
     timer = settleTimer(timer, now);
-    equal(sessionNumber(timer, preferences), index + 1);
     equal(timer.completedFocuses, index + 1);
     timer = startTimer(timer, preferences, ++now);
     equal(timer.mode, index === 3 ? "longBreak" : "shortBreak");
@@ -96,7 +94,6 @@ test("four completed focuses lead to a long break, then a fresh cycle", () => {
     if (index < 3) timer = pauseTimer(timer, now);
   }
   equal(timer.completedFocuses, 0);
-  equal(sessionNumber(timer, preferences), 1);
 });
 
 test("a custom long-break interval of one works from the first session", () => {
@@ -122,7 +119,6 @@ test("resetting a completed focus repeats that same session without double credi
   const reset = resetTimer(finished, preferences);
   equal(reset.completedFocuses, 0);
   equal(reset.completionId, finished.completionId);
-  equal(sessionNumber(reset, preferences), 1);
 });
 
 test("changing preferences preserves an active or paused phase and applies on reset", () => {
@@ -149,7 +145,6 @@ test("shortening the cycle preserves the running deadline and offers a long brea
   const updated = updateDurations(fourth, changed);
   equal(updated.endAt, fourth.endAt);
   equal(updated.remainingMs, fourth.remainingMs);
-  equal(sessionNumber(updated, changed), 2);
   const finished = settleTimer(updated, updated.endAt!);
   equal(nextMode(finished, changed), "longBreak");
 });

@@ -1,8 +1,12 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import { Switch } from "@astryxdesign/core/Switch";
+import { closeDialog, openDialog } from "./dialogMotion.ts";
 import { HoldActionButton } from "./HoldActionButton.tsx";
 import { Icon } from "./Icons.tsx";
+import { LanguagePicker } from "./LanguagePicker.tsx";
+import { motion } from "./motion.ts";
+import { desktopNotificationPermission, requestDesktopNotificationPermission } from "./notifications.ts";
 import { SelectMenu } from "./SelectMenu.tsx";
 import { parsePreferences } from "./storage.ts";
 import { useSwitchFeedback } from "./useSwitchFeedback.ts";
@@ -12,15 +16,13 @@ import {
 } from "./timer.ts";
 import { messagesFor, type Messages } from "./i18n.ts";
 import {
-  CREDIT_SYSTEMS, DATE_FORMATS, DEFAULT_SESSION_MONTHS, EXAM_MONTHS, EXAM_SESSIONS, formatAcademicYear, formatSessionMonths, isCreditSystem, isDateFormat, isPlanningYear, type ExamMonth, type ExamSession, type MonthLabel,
+  CREDIT_SYSTEMS, DATE_FORMATS, DEFAULT_SESSION_MONTHS, EXAM_MONTHS, EXAM_SESSIONS, GRADE_SYSTEMS, formatAcademicYear, formatSessionMonths,
+  isCreditSystem, isDateFormat, isGradeSystem, isPlanningYear, type ExamMonth, type ExamSession, type MonthLabel,
   type SessionMonths, type SessionMonthsAction,
 } from "./planning.ts";
 
 type PlanningCopy = Messages["planning"];
 type SaveFeedback = "idle" | "saving" | "unconfirmed" | { savedAt: number; fading?: true };
-
-const SAVE_CONFIRMATION_MS = 5000;
-const SAVE_CONFIRMATION_FADE_MS = 320;
 
 interface Props {
   preferences: Preferences;
@@ -56,27 +58,28 @@ function SessionMonthsEditor({ session, months, labels, copy, disabled, status, 
   const [selected, setSelected] = useState(months);
   const [submitted, setSubmitted] = useState<readonly ExamMonth[] | null>(null);
   const canSave = !disabled && selected.length > 0 && !sameMonths(selected, initialMonths);
+  const dismiss = useCallback(() => closeDialog(dialog.current, onDismiss), [onDismiss]);
 
   useLayoutEffect(() => {
     const element = dialog.current;
-    element?.showModal();
+    openDialog(element);
     return () => element?.close();
   }, []);
 
   useEffect(() => {
-    if (submitted && sameMonths(submitted, months)) onDismiss();
-  }, [months, onDismiss, submitted]);
+    if (submitted && sameMonths(submitted, months)) dismiss();
+  }, [months, dismiss, submitted]);
 
   return (
     <dialog ref={dialog} className="exam-editor session-month-editor" aria-labelledby="session-months-title" onCancel={(event) => {
       event.preventDefault();
-      onDismiss();
+      dismiss();
     }}>
       <h2 id="session-months-title">{copy.sessions[session]}</h2>
       <form onSubmit={(event) => {
         event.preventDefault();
         if (!canSave) return;
-        if (sameMonths(selected, months)) { onDismiss(); return; }
+        if (sameMonths(selected, months)) { dismiss(); return; }
         setSubmitted(selected);
         onChange({ type: "session.months", session, months: selected });
       }}>
@@ -94,7 +97,7 @@ function SessionMonthsEditor({ session, months, labels, copy, disabled, status, 
         </fieldset>
         <p className="exam-editor-status" role="status">{status}</p>
         <footer className="exam-editor-actions">
-          <Button label={copy.cancel} type="button" variant="ghost" onClick={onDismiss} />
+          <Button label={copy.cancel} type="button" variant="ghost" onClick={dismiss} />
           <Button label={staged ? copy.applyMonths : copy.saveMonths} type="submit" variant="primary" className="save-button" isDisabled={!canSave} />
         </footer>
       </form>
@@ -102,7 +105,7 @@ function SessionMonthsEditor({ session, months, labels, copy, disabled, status, 
   );
 }
 
-export function SettingsPage({ preferences, activityYears, planningYears, sessionMonths, monthLabels, active, status,
+export const SettingsPage = memo(function SettingsPage({ preferences, activityYears, planningYears, sessionMonths, monthLabels, active, status,
   onSave, onSessionMonthsChange, onPreviewSound, disabled = false }: Props) {
   const form = useRef<HTMLFormElement>(null);
   const proportionFeedback = useSwitchFeedback();
@@ -110,8 +113,12 @@ export function SettingsPage({ preferences, activityYears, planningYears, sessio
   const savedProportions = useRef(preferences.durationProportions);
   const [durationProportions, setDurationProportions] = useState(preferences.durationProportions);
   const [sound, setSound] = useState(preferences.soundEnabled);
+  const [notifications, setNotifications] = useState(preferences.notificationsEnabled);
+  const [notificationPermission, setNotificationPermission] = useState(desktopNotificationPermission);
   const [theme, setTheme] = useState(preferences.theme);
+  const [language, setLanguage] = useState(preferences.language);
   const [creditSystem, setCreditSystem] = useState(preferences.creditSystem);
+  const [gradeSystem, setGradeSystem] = useState(preferences.gradeSystem);
   const [dateFormat, setDateFormat] = useState(preferences.dateFormat);
   const [hourFormat, setHourFormat] = useState(preferences.hourFormat);
   const [activityYear, setActivityYear] = useState(preferences.activityYear);
@@ -129,6 +136,7 @@ export function SettingsPage({ preferences, activityYears, planningYears, sessio
     : feedbackState === "unconfirmed" ? status : "";
   const dismissMonths = useCallback(() => setMonthSession(null), []);
   const clearSaveFeedback = () => setSaveFeedback("idle");
+  const allowNotifications = async () => setNotificationPermission(await requestDesktopNotificationPermission());
 
   useEffect(() => {
     if (sameTimerDurations(savedProportions.current, preferences.durationProportions)) return;
@@ -136,8 +144,18 @@ export function SettingsPage({ preferences, activityYears, planningYears, sessio
     setDurationProportions(preferences.durationProportions);
   }, [preferences.durationProportions]);
   useEffect(() => setSound(preferences.soundEnabled), [preferences.soundEnabled]);
+  useEffect(() => setNotifications(preferences.notificationsEnabled), [preferences.notificationsEnabled]);
+  useEffect(() => {
+    if (!active) return;
+    const sync = () => setNotificationPermission(desktopNotificationPermission());
+    sync();
+    window.addEventListener("focus", sync);
+    return () => window.removeEventListener("focus", sync);
+  }, [active]);
   useEffect(() => setTheme(preferences.theme), [preferences.theme]);
+  useEffect(() => setLanguage(preferences.language), [preferences.language]);
   useEffect(() => setCreditSystem(preferences.creditSystem), [preferences.creditSystem]);
+  useEffect(() => setGradeSystem(preferences.gradeSystem), [preferences.gradeSystem]);
   useEffect(() => setDateFormat(preferences.dateFormat), [preferences.dateFormat]);
   useEffect(() => setHourFormat(preferences.hourFormat), [preferences.hourFormat]);
   useEffect(() => setActivityYear(preferences.activityYear), [preferences.activityYear]);
@@ -149,7 +167,7 @@ export function SettingsPage({ preferences, activityYears, planningYears, sessio
     const next: SaveFeedback = fading ? "idle" : { ...saveFeedback, fading: true };
     const timeout = window.setTimeout(() => {
       setSaveFeedback((current) => current === saveFeedback ? next : current);
-    }, fading ? SAVE_CONFIRMATION_FADE_MS : SAVE_CONFIRMATION_MS);
+    }, fading ? motion.saveConfirmation.fadeDuration : motion.saveConfirmation.visibleDuration);
     return () => window.clearTimeout(timeout);
   }, [saveFeedback]);
   useEffect(() => {
@@ -203,8 +221,11 @@ export function SettingsPage({ preferences, activityYears, planningYears, sessio
       longBreakInterval: Number(data.get("longBreakInterval")),
       durationProportions,
       soundEnabled: sound,
+      notificationsEnabled: notifications,
       theme,
+      language,
       creditSystem,
+      gradeSystem,
       dateFormat,
       hourFormat,
       activityYear,
@@ -225,8 +246,11 @@ export function SettingsPage({ preferences, activityYears, planningYears, sessio
     }
     setDurationProportions(DEFAULT_PREFERENCES.durationProportions);
     setSound(DEFAULT_PREFERENCES.soundEnabled);
+    setNotifications(DEFAULT_PREFERENCES.notificationsEnabled);
     setTheme(DEFAULT_PREFERENCES.theme);
+    setLanguage(DEFAULT_PREFERENCES.language);
     setCreditSystem(DEFAULT_PREFERENCES.creditSystem);
+    setGradeSystem(DEFAULT_PREFERENCES.gradeSystem);
     setDateFormat(DEFAULT_PREFERENCES.dateFormat);
     setHourFormat(DEFAULT_PREFERENCES.hourFormat);
     setActivityYear(DEFAULT_PREFERENCES.activityYear);
@@ -271,6 +295,11 @@ export function SettingsPage({ preferences, activityYears, planningYears, sessio
                     setHourFormat(value);
                     clearSaveFeedback();
                   }
+                }} />
+              <LanguagePicker language={language} label={copy.languageSelector} disabled={disabled}
+                onChange={(value) => {
+                  setLanguage(value);
+                  clearSaveFeedback();
                 }} />
             </div>
           </section>
@@ -318,43 +347,71 @@ export function SettingsPage({ preferences, activityYears, planningYears, sessio
                   <span>{copy.durationHint} <span id="timer-proportion-hint">{copy.keepTimeProportionHint}</span></span>
                 </p>
               </fieldset>
-              <fieldset className="settings-fieldset" disabled={disabled}>
-                <legend>{copy.soundLegend}</legend>
-                <div ref={soundFeedback.ref} className="sound-setting">
-                  <Switch label={copy.soundLabel} value={sound} onChange={(value) => {
-                    soundFeedback.cancel();
-                    setSound(value);
-                    clearSaveFeedback();
-                  }}
-                    labelPosition="start" labelSpacing="spread" width="100%" />
-                  <div className="sound-preview" {...soundFeedback.lockedControlProps(!sound && !disabled)}>
-                    <Button label={copy.previewSound} type="button" variant="secondary" size="sm" isDisabled={!sound || disabled}
-                      className="settings-secondary-action" icon={<Icon name="sound" width="16" height="16" />}
-                      onClick={async () => {
-                        if (!sound || disabled) return;
-                        const available = await onPreviewSound();
-                        setSoundUnavailable(!available);
-                      }} />
+              <div className="settings-pomodoro-alerts">
+                <fieldset className="settings-fieldset" disabled={disabled}>
+                  <legend>{copy.soundLegend}</legend>
+                  <div ref={soundFeedback.ref} className="sound-setting">
+                    <Switch label={copy.soundLabel} value={sound} onChange={(value) => {
+                      soundFeedback.cancel();
+                      setSound(value);
+                      clearSaveFeedback();
+                    }}
+                      labelPosition="start" labelSpacing="spread" width="100%" />
+                    <div className="sound-preview" {...soundFeedback.lockedControlProps(!sound && !disabled)}>
+                      <Button label={copy.previewSound} type="button" variant="secondary" size="sm" isDisabled={!sound || disabled}
+                        className="settings-secondary-action" icon={<Icon name="sound" width="16" height="16" />}
+                        onClick={async () => {
+                          if (!sound || disabled) return;
+                          const available = await onPreviewSound();
+                          setSoundUnavailable(!available);
+                        }} />
+                    </div>
+                    <p className="field-hint" role="status">{soundUnavailable ? copy.soundUnavailable : ""}</p>
+                    <p className="study-card-note"><Icon name="info" width="16" height="16" /><span>{copy.soundVolumeHint}</span></p>
                   </div>
-                  <p className="field-hint" role="status">{soundUnavailable ? copy.soundUnavailable : ""}</p>
-                  <p className="study-card-note"><Icon name="info" width="16" height="16" /><span>{copy.soundVolumeHint}</span></p>
-                </div>
-              </fieldset>
+                </fieldset>
+                <fieldset className="settings-fieldset" disabled={disabled}>
+                  <legend>{copy.notificationLegend}</legend>
+                  <div className="notification-setting">
+                    <Switch label={copy.notificationLabel} value={notifications} onChange={(value) => {
+                      setNotifications(value);
+                      clearSaveFeedback();
+                      if (value) void allowNotifications();
+                    }}
+                      labelPosition="start" labelSpacing="spread" width="100%" aria-describedby="notification-hint" />
+                    {notifications && notificationPermission === "default" && (
+                      <Button label={copy.notificationAllow} type="button" variant="secondary" size="sm"
+                        className="settings-secondary-action notification-allow" onClick={allowNotifications} />
+                    )}
+                    <p className="study-card-note" id="notification-hint">
+                      <Icon name="info" width="16" height="16" />
+                      <span>{copy.notificationHint}</span>
+                    </p>
+                    {notifications && (notificationPermission === "denied" || notificationPermission === "unavailable") && (
+                      <p className="field-hint" role="status">
+                        {notificationPermission === "denied" ? copy.notificationBlocked : copy.notificationUnavailable}
+                      </p>
+                    )}
+                  </div>
+                </fieldset>
+              </div>
             </div>
           </section>
           <section className="settings-category" aria-labelledby="settings-activity-title">
             <h3 id="settings-activity-title">{copy.activityLink}</h3>
-            <SelectMenu label={copy.defaultActivityYear} icon="calendar" className="settings-select-field"
-              isLabelHidden={false} isDisabled={disabled} value={activityYear === null ? "current" : String(activityYear)}
-              options={[
-                { value: "current", label: copy.currentActivityYear },
-                ...activityYears.map((year) => ({ value: String(year), label: String(year) })),
-              ]} onChange={(value) => {
-                const year = Number(value);
-                if (value === "current") setActivityYear(null);
-                else if (isActivityYear(year)) setActivityYear(year);
-                clearSaveFeedback();
-              }} />
+            <div className="settings-select-row">
+              <SelectMenu label={copy.defaultActivityYear} icon="calendar"
+                isLabelHidden={false} isDisabled={disabled} value={activityYear === null ? "current" : String(activityYear)}
+                options={[
+                  { value: "current", label: copy.currentActivityYear },
+                  ...activityYears.map((year) => ({ value: String(year), label: String(year) })),
+                ]} onChange={(value) => {
+                  const year = Number(value);
+                  if (value === "current") setActivityYear(null);
+                  else if (isActivityYear(year)) setActivityYear(year);
+                  clearSaveFeedback();
+                }} />
+            </div>
           </section>
           <section className="settings-category" aria-labelledby="settings-planning-title">
             <h3 id="settings-planning-title">{copy.planning.title}</h3>
@@ -376,6 +433,15 @@ export function SettingsPage({ preferences, activityYears, planningYears, sessio
                 onChange={(value) => {
                   if (isCreditSystem(value)) {
                     setCreditSystem(value);
+                    clearSaveFeedback();
+                  }
+                }} />
+              <SelectMenu label={copy.planning.gradeSystem} icon="medal"
+                isLabelHidden={false} isDisabled={disabled} value={gradeSystem}
+                options={GRADE_SYSTEMS.map((system) => ({ value: system, label: copy.planning.gradeSystemNames[system] }))}
+                onChange={(value) => {
+                  if (isGradeSystem(value)) {
+                    setGradeSystem(value);
                     clearSaveFeedback();
                   }
                 }} />
@@ -403,8 +469,7 @@ export function SettingsPage({ preferences, activityYears, planningYears, sessio
             <div className="settings-save-actions">
               <div className="settings-save-feedback" role="status" aria-atomic="true">
                 {saveMessage && <span className="settings-save-message" data-state={feedbackState}
-                  data-fading={confirmation?.fading} key={confirmation?.savedAt ?? feedbackState}
-                  style={{ "--save-confirmation-fade": `${SAVE_CONFIRMATION_FADE_MS}ms` } as CSSProperties}>
+                  data-fading={confirmation?.fading} key={confirmation?.savedAt ?? feedbackState}>
                   <span className="settings-save-symbol" aria-hidden="true">
                     {saving ? <span className="settings-save-spinner" />
                       : <Icon name={feedbackState === "saved" ? "check" : "info"} width="15" height="15" />}
@@ -422,6 +487,8 @@ export function SettingsPage({ preferences, activityYears, planningYears, sessio
         <dl>
           <div><dt><kbd>←</kbd><span>/</span><kbd>H</kbd></dt><dd>{copy.previousPageShortcut}</dd></div>
           <div><dt><kbd>→</kbd><span>/</span><kbd>L</kbd></dt><dd>{copy.nextPageShortcut}</dd></div>
+          <div><dt><kbd>↑</kbd><span>/</span><kbd>K</kbd></dt><dd>{copy.scrollUpShortcut}</dd></div>
+          <div><dt><kbd>↓</kbd><span>/</span><kbd>J</kbd></dt><dd>{copy.scrollDownShortcut}</dd></div>
           <div><dt><kbd>{copy.spaceKey}</kbd></dt><dd>{copy.startPauseShortcut}</dd></div>
           <div><dt><kbd>R</kbd></dt><dd>{copy.resetShortcut}</dd></div>
         </dl>
@@ -436,4 +503,4 @@ export function SettingsPage({ preferences, activityYears, planningYears, sessio
         }} onDismiss={dismissMonths} />}
     </div>
   );
-}
+});

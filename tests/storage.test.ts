@@ -2,7 +2,7 @@ import { test } from "bun:test";
 import { deepEqual, equal } from "node:assert/strict";
 import {
   parsePreferences, parseTimer, PREFERENCES_KEY, readStorage, type StorageLike,
-  TIMER_KEY, writeStorage,
+  TIMER_KEY,
 } from "../src/storage.ts";
 import { createTimer, DEFAULT_PREFERENCES, LANGUAGES, pauseTimer, remainingAt, startTimer } from "../src/timer.ts";
 
@@ -14,11 +14,11 @@ function memoryStorage(): StorageLike {
   return { getItem: (key) => data.get(key) ?? null, setItem: (key, value) => { data.set(key, value); } };
 }
 
-test("valid preferences round-trip through browser storage", () => {
+test("valid preferences are read from legacy browser storage", () => {
   const storage = memoryStorage();
-  const custom = { ...preferences, focusMinutes: 45, theme: "dark" as const, soundEnabled: false,
-    creditSystem: "ECTS" as const, dateFormat: "mdy" as const, hourFormat: "12h" as const, activityYear: 2026, planningYear: 2027 };
-  equal(writeStorage(storage, PREFERENCES_KEY, custom), true);
+  const custom = { ...preferences, focusMinutes: 45, theme: "light" as const, soundEnabled: false, notificationsEnabled: true,
+    creditSystem: "ECTS" as const, gradeSystem: "letter" as const, dateFormat: "mdy" as const, hourFormat: "12h" as const, activityYear: 2026, planningYear: 2027 };
+  storage.setItem(PREFERENCES_KEY, JSON.stringify(custom));
   deepEqual(parsePreferences(readStorage(storage, PREFERENCES_KEY)), custom);
   deepEqual(parsePreferences(JSON.stringify({ ...custom, dateFormat: "ymd" })), { ...custom, dateFormat: "ymd" });
   deepEqual(parsePreferences(JSON.stringify({ ...custom, activityYear: 2025 })), { ...custom, activityYear: null });
@@ -34,7 +34,7 @@ test("invalid or missing preferences recover safely with field-level defaults", 
   const result = parsePreferences(JSON.stringify({
     focusMinutes: 0, shortBreakMinutes: 8, longBreakMinutes: 181,
     longBreakInterval: 1.5, soundEnabled: "yes", theme: "unrecognized", creditSystem: "unrecognized", dateFormat: "unrecognized",
-    hourFormat: "unrecognized", activityYear: "2025", durationProportions: { focusMinutes: 0 },
+    gradeSystem: "unrecognized", hourFormat: "unrecognized", activityYear: "2025", durationProportions: { focusMinutes: 0 },
   }));
   deepEqual(result, { ...preferences, shortBreakMinutes: 8 });
 });
@@ -92,23 +92,21 @@ test("legacy per-tab session data can be read without altering shared preference
   const tabA = memoryStorage();
   const tabB = memoryStorage();
   const local = memoryStorage();
-  writeStorage(local, PREFERENCES_KEY, preferences);
-  writeStorage(tabA, TIMER_KEY, startTimer(createTimer(preferences), preferences, now));
-  writeStorage(tabB, TIMER_KEY, createTimer(preferences, "longBreak"));
+  local.setItem(PREFERENCES_KEY, JSON.stringify(preferences));
+  tabA.setItem(TIMER_KEY, JSON.stringify(startTimer(createTimer(preferences), preferences, now)));
+  tabB.setItem(TIMER_KEY, JSON.stringify(createTimer(preferences, "longBreak")));
   equal(parseTimer(readStorage(tabA, TIMER_KEY), preferences, now).mode, "focus");
   equal(parseTimer(readStorage(tabB, TIMER_KEY), preferences, now).mode, "longBreak");
   deepEqual(parsePreferences(readStorage(local, PREFERENCES_KEY)), preferences);
 });
 
-test("blocked storage and exhausted quotas do not throw", () => {
+test("blocked and unavailable storage can be read safely", () => {
   const blocked: StorageLike = {
     getItem() { throw new Error("Storage disabled"); },
     setItem() { throw new Error("Quota exceeded"); },
   };
   equal(readStorage(blocked, TIMER_KEY), null);
-  equal(writeStorage(blocked, TIMER_KEY, createTimer(preferences)), false);
   equal(readStorage(null, PREFERENCES_KEY), null);
-  equal(writeStorage(null, PREFERENCES_KEY, preferences), false);
 });
 
 test("English is the default for new, legacy, or invalid language preferences", () => {
@@ -124,8 +122,8 @@ for (const language of LANGUAGES) test(`${language} persists while preserving th
   const storage = memoryStorage();
   const running = startTimer(createTimer(preferences), preferences, now);
   const localized = { ...preferences, language };
-  writeStorage(storage, PREFERENCES_KEY, localized);
-  writeStorage(storage, TIMER_KEY, running);
+  storage.setItem(PREFERENCES_KEY, JSON.stringify(localized));
+  storage.setItem(TIMER_KEY, JSON.stringify(running));
   const recoveredPreferences = parsePreferences(readStorage(storage, PREFERENCES_KEY));
   const recoveredTimer = parseTimer(readStorage(storage, TIMER_KEY), recoveredPreferences, now + 5000);
   equal(recoveredPreferences.language, language);

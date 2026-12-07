@@ -1,19 +1,140 @@
 import { test } from "bun:test";
-import { deepEqual, equal } from "node:assert/strict";
-import { EXAM_SESSIONS, examWorkload, examWorkloadLimits, examZonesForYear, nextUpcomingExam, planningAcademicYears, type Exam } from "../src/planning.ts";
+import { deepEqual, equal, notEqual, ok } from "node:assert/strict";
+import {
+  acceptsExamGradeInput, examGradeBadge, examGradeFromPosition, examGradeRange, EXAM_SESSIONS, examWorkload, examWorkloadLimits,
+  adjacentExamMonth, DEFAULT_SESSION_MONTHS, examCalendarWeeks, examProgress, examRoadmap, examSessionForDate, examZonesForYear,
+  isExamDate, nextUpcomingExam, NO_GRADE_POSITION, parseExamGrade, planningAcademicYears, type Exam,
+} from "../src/planning.ts";
+import { createSampleExams, sampleExamCount } from "../src/sampleExams.ts";
 
 const exam = (name: string, fields: Partial<Exam> = {}): Exam => ({
-  id: name, name, academicYear: 2026, session: "winter", credits: 0, examDate: null, completed: false, ...fields,
+  id: name, name, academicYear: 2026, session: "winter", credits: 0, examDate: null, completed: false, grade: null, ...fields,
 });
 
-test("planning year choices include saved and recorded years from launch onward", () => {
+test("regenerating sample exams keeps their volume and changes dates, credits, and grades", () => {
+  const today = "2027-01-02";
+  for (const [preset, customCount, expectedCount] of [["few", 7, 5], ["many", 7, 24], ["custom", 7, 7]] as const) {
+    const count = sampleExamCount(preset, customCount);
+    const original = createSampleExams(today, 2026, DEFAULT_SESSION_MONTHS, count);
+    const regenerated = createSampleExams(today, 2026, DEFAULT_SESSION_MONTHS, count, original);
+    equal(regenerated.length, expectedCount);
+    regenerated.forEach((exam, index) => {
+      const previous = original[index];
+      equal(exam.id, previous.id);
+      equal(exam.completed, previous.completed);
+      notEqual(exam.credits, previous.credits);
+      if (previous.examDate === null) equal(exam.examDate, null);
+      else {
+        ok(isExamDate(exam.examDate));
+        notEqual(exam.examDate, previous.examDate);
+        ok(exam.completed ? exam.examDate <= today : exam.examDate >= today);
+      }
+      if (exam.completed) {
+        notEqual(exam.grade, previous.grade);
+        ok(exam.grade && parseExamGrade(exam.grade, "outOf30") === exam.grade);
+      } else equal(exam.grade, null);
+      equal(exam.session, examSessionForDate(exam.examDate, DEFAULT_SESSION_MONTHS));
+    });
+  }
+});
+
+test("academic progress averages each grade scale and weights grades by exam credits", () => {
   const exams = [
-    exam("Before launch", { academicYear: 2025 }),
+    exam("Calculus", { completed: true, grade: "22/30", credits: 12 }),
+    exam("Physics", { completed: true, grade: "30 e lode", credits: 6, academicYear: 2027 }),
+    exam("Languages", { completed: true, grade: "A-" }),
+    exam("Literature", { completed: true, grade: "B+" }),
+    exam("History", { completed: true, grade: "85%", credits: 4 }),
+    exam("Chemistry", { completed: true, grade: "90%" }),
+    exam("Workshop", { completed: true, grade: "Pass", credits: 6 }),
+    exam("Lab", { completed: true, credits: 2 }),
+    exam("Design", { completed: true, grade: "9,5" }),
+    exam("Reopened exam", { grade: "30/30", credits: 100 }),
+  ];
+  deepEqual(examProgress(exams), {
+    completed: 9,
+    averages: [
+      { system: "free", value: 9.5 },
+      { system: "outOf30", value: 26 },
+      { system: "letter", value: 14.5 },
+      { system: "percentage", value: 87.5 },
+    ],
+    weightedAverages: [
+      { system: "outOf30", value: 74 / 3 },
+      { system: "percentage", value: 85 },
+    ],
+    graduationBase: (74 / 3) * 110 / 30,
+    gradeTrend: [],
+  });
+  deepEqual(examProgress([]), { completed: 0, averages: [], weightedAverages: [], graduationBase: null, gradeTrend: [] });
+});
+
+test("the grade trend accumulates dated credits and groups exams on the same day", () => {
+  const { graduationBase, gradeTrend } = examProgress([
+    exam("Physics", { completed: true, grade: "28/30", credits: 6, examDate: "2027-01-03" }),
+    exam("Calculus", { completed: true, grade: "20/30", credits: 8, examDate: "2026-07-14" }),
+    exam("Design", { completed: true, grade: "30L", credits: 2, examDate: "2027-01-03" }),
+    exam("Undated", { completed: true, grade: "30/30", credits: 4 }),
+    exam("No credits", { completed: true, grade: "18/30", examDate: "2027-01-10" }),
+    exam("Other scale", { completed: true, grade: "95%", credits: 6, examDate: "2027-02-01" }),
+    exam("Reopened", { grade: "30/30", credits: 6, examDate: "2027-03-01" }),
+  ]);
+  deepEqual(gradeTrend, [
+    { date: "2026-07-14", value: 20, exams: [{ id: "Calculus", name: "Calculus", grade: "20/30" }] },
+    { date: "2027-01-03", value: 24.25, exams: [
+      { id: "Physics", name: "Physics", grade: "28/30" },
+      { id: "Design", name: "Design", grade: "30L" },
+    ] },
+  ]);
+  equal(graduationBase, 25.4 * 110 / 30);
+});
+
+test("the exam roadmap groups exams with valid dates across academic years", () => {
+  const byMonth = examRoadmap([
+    exam("Calculus", { examDate: "2026-12-05" }),
+    exam("Physics", { examDate: "2026-12-05", completed: true }),
+    exam("Design", { examDate: "2028-02-29", academicYear: 2027 }),
+    exam("Workshop", { completed: true }),
+    exam("Date to correct", { examDate: "2026-02-31" }),
+  ]);
+  deepEqual(byMonth.get("2026-12")?.get("2026-12-05")?.map((entry) => [entry.name, entry.completed]),
+    [["Calculus", false], ["Physics", true]]);
+  equal(byMonth.get("2028-02")?.get("2028-02-29")?.[0]?.name, "Design");
+  deepEqual([...byMonth.keys()], ["2026-12", "2028-02"]);
+});
+
+test("the exam calendar uses Monday-first weeks and navigates across calendar years", () => {
+  const leapMonth = examCalendarWeeks("2028-02");
+  deepEqual(leapMonth[0], [null, "2028-02-01", "2028-02-02", "2028-02-03", "2028-02-04", "2028-02-05", "2028-02-06"]);
+  equal(leapMonth.flat().filter(Boolean).length, 29);
+  equal(leapMonth.at(-1)?.[1], "2028-02-29");
+  equal(examCalendarWeeks("2026-02").flat().filter(Boolean).length, 28);
+  equal(adjacentExamMonth("2026-12", 1), "2027-01");
+  equal(adjacentExamMonth("2027-01", -1), "2026-12");
+  equal(adjacentExamMonth("0001-01", -1), null);
+  equal(adjacentExamMonth("9999-12", 1), null);
+});
+
+test("exam dates select a session when exactly one configured period matches", () => {
+  equal(examSessionForDate("2028-02-29", DEFAULT_SESSION_MONTHS), "winter");
+  equal(examSessionForDate("2027-07-14", DEFAULT_SESSION_MONTHS), "summer");
+  equal(examSessionForDate("2027-09-10", DEFAULT_SESSION_MONTHS), "resit");
+  equal(examSessionForDate("2026-12-05", DEFAULT_SESSION_MONTHS), null);
+  equal(examSessionForDate("2027-02-29", DEFAULT_SESSION_MONTHS), null);
+  equal(examSessionForDate(null, DEFAULT_SESSION_MONTHS), null);
+  const customMonths = { ...DEFAULT_SESSION_MONTHS, winter: [12, 1, 2, 6] } as const;
+  equal(examSessionForDate("2026-12-05", customMonths), "winter");
+  equal(examSessionForDate("2027-06-05", customMonths), null);
+});
+
+test("planning offers 2025–2026 alongside rolling, saved, and recorded years", () => {
+  const exams = [
+    exam("Before launch", { academicYear: 2024 }),
     exam("Current"),
     exam("Future", { academicYear: 2030 }),
   ];
-  deepEqual(planningAcademicYears(2026, exams, 2032), [2032, 2030, 2027, 2026]);
-  deepEqual(planningAcademicYears(2028, [], null), [2029, 2028, 2027]);
+  deepEqual(planningAcademicYears(2026, exams, 2032), [2032, 2030, 2027, 2026, 2025]);
+  deepEqual(planningAcademicYears(2028, [], null), [2029, 2028, 2027, 2025]);
 });
 
 test("session workloads use only unfinished exams in the selected academic year", () => {
@@ -40,6 +161,51 @@ test("credit systems set workload cutoffs at equivalent loads", () => {
   deepEqual(cats, { lightMax: 30, moderateMax: 48 });
   deepEqual([30, 31, 48, 49].map((credits) => examWorkload(credits, cats)), ["light", "moderate", "moderate", "heavy"]);
   deepEqual([16, 25].map((credits) => examWorkload(credits, cats)), ["light", "light"]);
+});
+
+test("exam grades follow the chosen scale and can be left blank", () => {
+  equal(acceptsExamGradeInput("28/30", "outOf30"), true);
+  equal(acceptsExamGradeInput("30L", "outOf30"), false);
+  equal(acceptsExamGradeInput("87,5 %", "percentage"), true);
+  equal(acceptsExamGradeInput("5e1", "percentage"), false);
+  equal(acceptsExamGradeInput(" b− ", "letter"), true);
+  equal(acceptsExamGradeInput("B2", "letter"), false);
+  equal(acceptsExamGradeInput("25 points", "free"), true);
+  equal(parseExamGrade("  Pass  ", "free"), "Pass");
+  equal(parseExamGrade("  ", "letter"), null);
+  equal(parseExamGrade("28", "outOf30"), "28/30");
+  equal(parseExamGrade("0/30", "outOf30"), "0/30");
+  equal(parseExamGrade("30/30 e lode", "outOf30"), "30L");
+  equal(parseExamGrade("31", "outOf30"), undefined);
+  equal(parseExamGrade("28/100", "outOf30"), undefined);
+  equal(parseExamGrade(" a− ", "letter"), "A-");
+  equal(parseExamGrade("G", "letter"), undefined);
+  equal(parseExamGrade("87,5 %", "percentage"), "87.5%");
+  equal(parseExamGrade("100", "percentage"), "100%");
+  equal(parseExamGrade("100.01%", "percentage"), undefined);
+  equal(parseExamGrade("87x", "percentage"), undefined);
+  equal(examGradeBadge("22/30"), "22");
+  equal(examGradeBadge("0/30"), "0");
+  equal(examGradeBadge("30L"), "30L");
+  equal(examGradeBadge("87.5%"), "87.5%");
+  equal(examGradeBadge("A-"), "A-");
+});
+
+test("the grade slider preserves a separate empty position and follows each grade scale", () => {
+  equal(examGradeRange("outOf30", null).position, NO_GRADE_POSITION);
+  equal(examGradeRange("outOf30", "0/30").position, 0);
+  equal(examGradeRange("outOf30", "30L").position, 30);
+  equal(examGradeFromPosition("outOf30", NO_GRADE_POSITION), "");
+  equal(examGradeFromPosition("outOf30", 22), "22/30");
+  const letter = examGradeRange("letter", "B+");
+  equal(examGradeFromPosition("letter", letter.position), "B+");
+  equal(examGradeFromPosition("letter", letter.position + 1), "A-");
+  equal(examGradeFromPosition("letter", 0), "F-");
+  equal(examGradeFromPosition("letter", letter.max), "A+");
+  const percentage = examGradeRange("percentage", "87.5%");
+  equal(percentage.position, 88);
+  equal(percentage.max, 100);
+  equal(parseExamGrade(examGradeFromPosition("percentage", 92), "percentage"), "92%");
 });
 
 test("the next exam uses local calendar days and skips completed, undated, and past exams", () => {

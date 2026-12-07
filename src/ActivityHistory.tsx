@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
-import { ACTIVITY_MINUTE_LEVELS, activityLevel, calendarMonths, currentStudyStreak, localDayKey, longestStudyStreak, type ActivityDay, type StudyActivity, type StudyTimeRange } from "./activity.ts";
+import { ACTIVITY_MINUTE_LEVELS, activityLevel, calendarMonths, currentStudyStreak, localDayKey, longestStudyStreak, type ActivityDay, type RecordedBreak, type StudyActivity } from "./activity.ts";
 import type { Messages } from "./i18n.ts";
 import { Icon } from "./Icons.tsx";
 import type { DateFormat } from "./planning.ts";
@@ -8,9 +8,10 @@ import { StreakCard } from "./StreakCard.tsx";
 import { StudyStats } from "./StudyStats.tsx";
 import { TimeTracking } from "./TimeTracking.tsx";
 import { FIRST_ACTIVITY_YEAR, isActivityYear, type HourFormat } from "./timer.ts";
+import { useAnimatedNumbers } from "./useAnimatedValue.ts";
 
-export function weekFocusMinutes(days: Record<string, ActivityDay>, now: Date): number {
-  const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+export function weekFocusMinutes(days: Record<string, ActivityDay>, today: string): number {
+  const monday = new Date(`${today}T12:00:00`);
   monday.setDate(monday.getDate() - (monday.getDay() + 6) % 7);
   let total = 0;
   for (let index = 0; index < 7; index++) {
@@ -18,6 +19,51 @@ export function weekFocusMinutes(days: Record<string, ActivityDay>, now: Date): 
     monday.setDate(monday.getDate() + 1);
   }
   return total;
+}
+
+function DaySummary({ date, minutes, sessions, shortBreaks, longBreaks, active, copy }: {
+  date: string;
+  minutes: number;
+  sessions: number;
+  shortBreaks: number;
+  longBreaks: number;
+  active: boolean;
+  copy: Messages;
+}) {
+  const target = useMemo(() => [minutes, sessions, shortBreaks, longBreaks], [minutes, sessions, shortBreaks, longBreaks]);
+  const displayed = useAnimatedNumbers(target, active);
+
+  const labels = ([focusMinutes, focusSessions, short, long]: readonly number[]) => [
+    `${focusMinutes} min`, copy.sessionsCount(focusSessions),
+    copy.historyColumns.shortBreakCount(short), copy.historyColumns.longBreakCount(long),
+  ];
+  return <div className="day-summary">
+    <h4>{date}</h4>
+    <p className="sr-only">{labels(target).join(", ")}</p>
+    <ul className="day-summary-metrics" aria-hidden="true">
+      {labels(displayed.map(Math.round)).map((label, index) => <li key={index}>{label}</li>)}
+    </ul>
+  </div>;
+}
+
+function HistoryColumn({ kind, title, label, durations, empty }: {
+  kind: "focus" | "shortBreak" | "longBreak" | "unclassified";
+  title: string;
+  label: string;
+  durations: readonly number[];
+  empty?: string;
+}) {
+  return <section className="day-history-column" data-history-kind={kind} aria-labelledby={`day-history-${kind}`}>
+    <h5 id={`day-history-${kind}`}>{title}</h5>
+    {durations.length ? <ol className="day-records" role="list">
+      {durations.map((minutes, index) => <li key={index}>
+        <span className="day-record-dot" aria-hidden="true" />
+        <span className="day-record-label">{label}</span>
+        <span className="day-record-divider" aria-hidden="true" />
+        <strong>{minutes} min</strong>
+      </li>)}
+    </ol> : <p className="day-empty">{empty}</p>}
+  </section>;
 }
 
 export function ActivityHistory({ active, activity, days, today, preferredYear, yearChoices, dateFormat, hourFormat,
@@ -30,7 +76,7 @@ export function ActivityHistory({ active, activity, days, today, preferredYear, 
   yearChoices: readonly number[];
   dateFormat: DateFormat;
   hourFormat: HourFormat;
-  cycleBreaks: readonly StudyTimeRange[];
+  cycleBreaks: readonly RecordedBreak[];
   maxBreakMinutes: number;
   copy: Messages;
 }) {
@@ -47,10 +93,10 @@ export function ActivityHistory({ active, activity, days, today, preferredYear, 
   const longestStreak = useMemo(() => longestStudyStreak(days, today), [days, today]);
   const streakEarnedToday = (days[today]?.sessions ?? 0) > 0;
   const years = useMemo(() => Array.from(new Set([
-    currentYear + 1,
+    ...(isActivityYear(currentYear + 1) ? [currentYear + 1] : []),
     year,
     ...yearChoices,
-  ].filter(isActivityYear))).sort((a, b) => b - a), [yearChoices, currentYear, year]);
+  ])).sort((a, b) => b - a), [yearChoices, currentYear, year]);
   const futureYear = year > currentYear;
   const yearDays = Object.entries(days).filter(([key]) => key.startsWith(`${year}-`) && key <= today);
   const sessions = yearDays.reduce((count, [, day]) => count + day.sessions, 0);
@@ -58,6 +104,15 @@ export function ActivityHistory({ active, activity, days, today, preferredYear, 
   const day = days[selected] ?? { sessions: 0, minutes: 0 };
   const records = Object.values(activity.entries).filter((entry) => localDayKey(new Date(entry.completedAt)) === selected)
     .sort((a, b) => a.completedAt - b.completedAt);
+  const breaks = useMemo(() => {
+    const groups: Record<"shortBreak" | "longBreak" | "unclassified", number[]> = { shortBreak: [], longBreak: [], unclassified: [] };
+    const selectedBreaks = cycleBreaks.filter(({ endAt }) => localDayKey(new Date(endAt)) === selected)
+      .sort((a, b) => a.endAt - b.endAt);
+    for (const { startAt, endAt, mode } of selectedBreaks) {
+      groups[mode ?? "unclassified"].push(Math.round((endAt - startAt) / 60_000));
+    }
+    return groups;
+  }, [cycleBreaks, selected]);
   const { fullDateFormat, monthFormat } = useMemo(() => ({
     fullDateFormat: new Intl.DateTimeFormat(copy.locale, { weekday: "long", day: "numeric", month: "long", year: "numeric" }),
     monthFormat: new Intl.DateTimeFormat(copy.locale, { month: "short" }),
@@ -151,27 +206,27 @@ export function ActivityHistory({ active, activity, days, today, preferredYear, 
       {!futureYear && <section aria-labelledby="activity-history-title">
         <h3 id="activity-history-title" className="activity-history-title">{copy.historyTitle}</h3>
         <div className="activity-day-details" data-testid="activity-day-details" aria-live="polite" aria-atomic="true">
-          <div className="day-summary">
-            <h4>{fullDateFormat.format(selectedDate)}</h4>
-            <p>{copy.sessionsCount(day.sessions)}<span>·</span>{day.minutes} min</p>
+          <DaySummary date={fullDateFormat.format(selectedDate)} minutes={day.minutes} sessions={day.sessions}
+            shortBreaks={breaks.shortBreak.length} longBreaks={breaks.longBreak.length} active={active} copy={copy} />
+          <div className="day-history-columns">
+            <HistoryColumn kind="focus" title={copy.historyColumns.focus} label={copy.activityFocusSession}
+              durations={records.map(({ minutes }) => minutes)} empty={copy.dayEmpty} />
+            <HistoryColumn kind="shortBreak" title={copy.historyColumns.shortBreak} label={copy.modeLabels.shortBreak}
+              durations={breaks.shortBreak} empty={copy.historyColumns.emptyBreaks} />
+            <HistoryColumn kind="longBreak" title={copy.historyColumns.longBreak} label={copy.modeLabels.longBreak}
+              durations={breaks.longBreak} empty={copy.historyColumns.emptyBreaks} />
+            {breaks.unclassified.length > 0 && <HistoryColumn kind="unclassified" title={copy.historyColumns.unclassified}
+              label={copy.historyColumns.break} durations={breaks.unclassified} />}
           </div>
-          {records.length === 0 ? <p className="day-empty">{copy.dayEmpty}</p> : <ol key={selected} className="day-records" role="list">
-            {records.map((entry) => <li key={entry.id}>
-              <span className="day-record-dot" aria-hidden="true" />
-              <span className="day-record-label">{copy.activityFocusSession}</span>
-              <span className="day-record-divider" aria-hidden="true" />
-              <strong>{entry.minutes} min</strong>
-            </li>)}
-          </ol>}
         </div>
       </section>}
       <p className="activity-card-note"><Icon name="info" width="14" height="14" />{copy.historyLocal}</p>
     </section>
     <div className="activity-summary-cards">
-      <StudyStats days={days} today={today} year={year} dateFormat={dateFormat} longestStreak={longestStreak} copy={copy} />
+      <StudyStats active={active} days={days} today={today} year={year} dateFormat={dateFormat} longestStreak={longestStreak} copy={copy} />
       <StreakCard active={active} streak={streak} longestStreak={longestStreak?.days ?? 0} earnedToday={streakEarnedToday} copy={copy.streak} />
     </div>
-    <TimeTracking key={year} active={active} year={year} days={days} activity={activity} today={today} hourFormat={hourFormat}
+    <TimeTracking active={active} year={year} days={days} activity={activity} today={today} hourFormat={hourFormat}
       cycleBreaks={cycleBreaks} maxBreakMinutes={maxBreakMinutes} copy={copy} />
   </>;
 }

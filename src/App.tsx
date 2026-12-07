@@ -2,20 +2,25 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { Button } from "@astryxdesign/core/Button";
 import { Theme } from "@astryxdesign/core/theme";
 import { neutralTheme } from "@astryxdesign/theme-neutral/built";
-import { BrandMark, Icon } from "./Icons.tsx";
+import { brandFaviconHref, BrandMark, Icon } from "./Icons.tsx";
 import { HoldActionButton } from "./HoldActionButton.tsx";
 import { SettingsPage } from "./SettingsPage.tsx";
 import { PlanningPage } from "./PlanningPage.tsx";
-import { LanguagePicker } from "./LanguagePicker.tsx";
+import { DashboardPage } from "./DashboardPage.tsx";
 import { CycleMap } from "./CycleMap.tsx";
 import { SiteFooter } from "./SiteFooter.tsx";
-import { pageFromHash, STREAK_CARD_ID, STUDY_PAGES, StudyPages, type PageDirection, type StudyPage } from "./StudyPages.tsx";
+import { ACTIVITY_DEMO_HASH, pageFromHash, STREAK_CARD_ID, STUDY_PAGES, StudyPages, type PageDirection, type StudyPage } from "./StudyPages.tsx";
 import { usePomodoro } from "./usePomodoro.ts";
 import { messagesFor } from "./i18n.ts";
 import { ActivityHistory, weekFocusMinutes } from "./ActivityHistory.tsx";
+import { ActivityDemoPanel } from "./ActivityDemoPanel.tsx";
+import { readSampleActivitySettings, sampleActivityHistory, writeSampleActivitySettings, type SampleActivitySettings, type SamplePreset } from "./sampleActivity.ts";
+import { applySampleExamAction, createSampleExams, readSampleExams, sampleExamCount, writeSampleExams } from "./sampleExams.ts";
 import { activityCalendarYears, activityDays, localDayKey } from "./activity.ts";
-import { academicYearAt, examMonthLabels, FIRST_ACADEMIC_YEAR, planningAcademicYears } from "./planning.ts";
+import { academicYearAt, examMonthLabels, FIRST_ACADEMIC_YEAR, planningAcademicYears, type ExamAction } from "./planning.ts";
 import { formatTime, MODES, nextMode, remainingAt, type TimerState } from "./timer.ts";
+import { createKeyboardScroll, isPageScrollKey } from "./keyboardScroll.ts";
+import { motion, REDUCED_MOTION_QUERY } from "./motion.ts";
 
 function useSystemDark() {
   const [dark, setDark] = useState(() => matchMedia("(prefers-color-scheme: dark)").matches);
@@ -62,14 +67,14 @@ function TimerFace({ timer, getNow, active, time }: {
       return;
     }
 
-    const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+    const reducedMotion = matchMedia(REDUCED_MOTION_QUERY);
     let frame = 0;
     let deadline = 0;
     let lastDraw = 0;
     const tick = () => {
       const timestamp = performance.now();
       const remaining = deadline - timestamp;
-      if (!reducedMotion.matches || timestamp - lastDraw >= 250 || remaining <= 0) {
+      if (!reducedMotion.matches || timestamp - lastDraw >= motion.reducedDialFrameInterval || remaining <= 0) {
         draw(remaining);
         lastDraw = timestamp;
       }
@@ -133,9 +138,20 @@ function TimerFace({ timer, getNow, active, time }: {
 export function App() {
   const pomodoro = usePomodoro();
   const { timer, preferences, now, getNow, savePreferences, primaryAction, reset, controlsDisabled } = pomodoro;
-  const [{ page: activePage, direction }, setNavigation] = useState<{ page: StudyPage; direction: PageDirection | null }>(
-    () => ({ page: pageFromHash(), direction: null }),
+  const [{ page: activePage, direction, activityDemo }, setNavigation] = useState<{
+    page: StudyPage; direction: PageDirection | null; activityDemo: boolean;
+  }>(
+    () => ({ page: pageFromHash(), direction: null, activityDemo: location.hash === ACTIVITY_DEMO_HASH }),
   );
+  const [sampleSettings, setSampleSettings] = useState(readSampleActivitySettings);
+  const [sampleExamSettings, setSampleExamSettings] = useState(readSampleExams);
+  const { exams: sampleExams } = sampleExamSettings;
+  const sampleExamsEnabled = sampleExams !== null;
+  const visibleExams = sampleExams ?? pomodoro.exams;
+  const examCreditSystem = sampleExamsEnabled ? "CFU" : preferences.creditSystem;
+  const examGradeSystem = sampleExamsEnabled ? "outOf30" : preferences.gradeSystem;
+  const { enabled: sampleEnabled } = sampleSettings;
+  const visiblePage = activityDemo ? null : activePage;
   const copy = messagesFor(preferences.language);
   const monthLabels = useMemo(() => examMonthLabels(copy.locale), [copy.locale]);
   const headingDateFormat = useMemo(() => new Intl.DateTimeFormat(copy.locale, {
@@ -148,28 +164,71 @@ export function App() {
   const isBreak = timer.mode !== "focus";
   const remaining = remainingAt(timer, now);
   const time = formatTime(remaining);
+  const navCountdown = isRunning && remaining > 0 && activePage !== "pomodoro" ? time : null;
   const next = nextMode(timer, preferences);
   const days = useMemo(() => activityDays(pomodoro.activity), [pomodoro.activity]);
-  const todayKey = localDayKey(new Date(now));
+  const localNow = new Date(now);
+  const todayKey = localDayKey(localNow);
   const currentYear = Number(todayKey.split("-")[0]);
+  const sampleMonth = todayKey.slice(0, 7);
+  const sample = useMemo(() => sampleSettings.enabled ? sampleActivityHistory(sampleMonth, sampleSettings) : null,
+    [sampleMonth, sampleSettings]);
+  const studyDays = sample?.days ?? days;
+  const studyToday = sample?.today ?? todayKey;
+  const studyActivity = sample?.activity ?? pomodoro.activity;
+  const studyBreaks = sample?.cycleBreaks ?? pomodoro.cycleBreaks;
+  const studyPreferredYear = sample ? null : preferences.activityYear;
   const activityYears = useMemo(() => activityCalendarYears(days, currentYear, preferences.activityYear),
     [days, currentYear, preferences.activityYear]);
-  const currentPlanningYear = Math.max(FIRST_ACADEMIC_YEAR, academicYearAt(new Date(now)));
+  const studyYears = sample?.years ?? activityYears;
+  const currentPlanningYear = Math.max(FIRST_ACADEMIC_YEAR, academicYearAt(localNow));
   const planningYears = useMemo(() => planningAcademicYears(currentPlanningYear, pomodoro.exams, preferences.planningYear),
     [currentPlanningYear, pomodoro.exams, preferences.planningYear]);
-  const todayActivity = days[todayKey] ?? { sessions: 0, minutes: 0 };
+  const visiblePlanningYears = useMemo(() => sampleExams === null ? planningYears
+    : planningAcademicYears(currentPlanningYear, sampleExams, null), [sampleExams, currentPlanningYear, planningYears]);
+  const todayActivity = studyDays[studyToday] ?? { sessions: 0, minutes: 0 };
   const streakEarnedToday = todayActivity.sessions > 0;
   const cycleCount = Math.floor(todayActivity.sessions / preferences.longBreakInterval);
-  const weekMinutes = weekFocusMinutes(days, new Date(now));
-  const activityActive = activePage === "activity";
-  const maxBreakMinutes = Math.max(preferences.shortBreakMinutes, preferences.longBreakMinutes);
+  const weekMinutes = useMemo(() => weekFocusMinutes(studyDays, studyToday), [studyDays, studyToday]);
+  const activityActive = visiblePage === "activity";
+  const maxBreakMinutes = sample ? 5 : Math.max(preferences.shortBreakMinutes, preferences.longBreakMinutes);
   const activityPage = useMemo(() => (
-    <ActivityHistory active={activityActive} activity={pomodoro.activity} days={days} today={todayKey} yearChoices={activityYears}
-      cycleBreaks={pomodoro.cycleBreaks} maxBreakMinutes={maxBreakMinutes}
-      preferredYear={preferences.activityYear} dateFormat={preferences.dateFormat} hourFormat={preferences.hourFormat} copy={copy} />
-  ), [activityActive, pomodoro.activity, pomodoro.cycleBreaks, days, todayKey, activityYears, maxBreakMinutes,
-    preferences.activityYear, preferences.dateFormat, preferences.hourFormat, copy]);
+    <ActivityHistory key={sampleEnabled ? "sample" : "live"} active={activityActive} activity={studyActivity}
+      days={studyDays} today={studyToday} yearChoices={studyYears}
+      cycleBreaks={studyBreaks} maxBreakMinutes={maxBreakMinutes}
+      preferredYear={studyPreferredYear} dateFormat={preferences.dateFormat} hourFormat={preferences.hourFormat} copy={copy} />
+  ), [sampleEnabled, activityActive, studyActivity, studyBreaks, studyDays, studyToday, studyYears, maxBreakMinutes,
+    studyPreferredYear, preferences.dateFormat, preferences.hourFormat, copy]);
   const date = headingDateFormat.format(now);
+
+  const changeSampleSettings = useCallback((settings: SampleActivitySettings) => {
+    setSampleSettings(settings);
+    writeSampleActivitySettings(settings);
+  }, []);
+  const changeSampleExamSettings = (enabled: boolean, preset: SamplePreset, count: number) => {
+    setSampleExamSettings((current) => {
+      if (enabled === (current.exams !== null) && preset === current.preset && count === current.count) return current;
+      const requested = sampleExamCount(preset, count);
+      return { preset, count, exams: enabled ? createSampleExams(todayKey, currentPlanningYear, pomodoro.sessionMonths, requested) : null };
+    });
+  };
+  const regenerateSampleExams = () => {
+    if (sampleExams === null) return sampleExamSettings;
+    const count = sampleExamCount(sampleExamSettings.preset, sampleExamSettings.count);
+    const regenerated = {
+      ...sampleExamSettings,
+      exams: createSampleExams(todayKey, currentPlanningYear, pomodoro.sessionMonths, count, sampleExams),
+    };
+    setSampleExamSettings(regenerated);
+    return regenerated;
+  };
+  const changeSampleExam = useCallback((action: ExamAction) => {
+    setSampleExamSettings((current) => current.exams === null ? current : { ...current, exams: applySampleExamAction(current.exams, action) });
+  }, []);
+  useEffect(() => writeSampleExams(sampleExamSettings), [sampleExamSettings]);
+  const changeExam = sampleExamsEnabled ? changeSampleExam : pomodoro.changePlanning;
+  const examSaving = !sampleExamsEnabled && pomodoro.busy;
+  const examDisabled = !sampleExamsEnabled && controlsDisabled;
 
   const primaryLabel = isRunning ? copy.pause : timer.status === "paused" ? copy.resume
     : completed ? copy.nextActions[next] : isBreak ? copy.startBreak : copy.startFocus;
@@ -178,6 +237,7 @@ export function App() {
     : timer.status === "paused" ? copy.paused : copy.ready;
 
   const tabs = {
+    dashboard: { label: copy.dashboardLink, icon: "dashboard" },
     pomodoro: { label: "Pomodoro", icon: "timer" },
     activity: { label: copy.activityLink, icon: "activity" },
     planning: { label: copy.planning.title, icon: "planning" },
@@ -190,29 +250,48 @@ export function App() {
   const syncMessage = syncState === "offline" ? copy.syncOffline : syncState === "loading" ? copy.syncLoading
     : syncState === "saving" ? copy.syncSaving : syncState === "conflict" ? copy.syncConflict : "";
 
-  const navigateTo = useCallback((page: StudyPage) => {
+  const navigateTo = useCallback((page: StudyPage, activityDemo = false) => {
     setNavigation((current) => {
-      if (current.page === page) return current;
+      if (current.page === page) return current.activityDemo === activityDemo ? current : { page, direction: null, activityDemo };
       const forward = STUDY_PAGES.indexOf(page) > STUDY_PAGES.indexOf(current.page);
-      return { page, direction: forward ? "forward" : "backward" };
+      return { page, direction: forward ? "forward" : "backward", activityDemo };
     });
   }, []);
 
   const selectPage = useCallback((page: StudyPage) => {
-    if (page === activePage) return;
+    if (page === activePage && !activityDemo) return;
     history.pushState(null, "", `#${page}`);
     navigateTo(page);
-  }, [activePage, navigateTo]);
+  }, [activePage, activityDemo, navigateTo]);
 
   useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const reducedMotion = matchMedia(REDUCED_MOTION_QUERY);
+    const scrollingElement = document.scrollingElement;
+    const keyboardScroll = scrollingElement && createKeyboardScroll(scrollingElement, reducedMotion);
+
     const keydown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.repeat || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.altKey || event.ctrlKey || event.metaKey) {
+        keyboardScroll?.stop();
+        return;
+      }
+      if (event.defaultPrevented || event.isComposing) return;
       if (event.shiftKey && event.key.startsWith("Arrow")) return;
+      if (document.querySelector("dialog[open]")) return;
       const target = event.target;
       if (target instanceof HTMLElement && (target.isContentEditable || target.closest(
         'input, textarea, select, dialog, [role="textbox"], [role="combobox"], [role="listbox"], [role="option"], [role="menu"], [role="menuitem"], [role="slider"], [role="spinbutton"]',
       ))) return;
       const key = event.key.toLowerCase();
+      if (isPageScrollKey(key)) {
+        if (!keyboardScroll) return;
+        if (key.startsWith("arrow") && target instanceof Element && target.closest(".exam-roadmap-agenda-scroll")) return;
+        event.preventDefault();
+        keyboardScroll.press(key, event.repeat);
+        return;
+      }
+      if (event.repeat) return;
       const direction = key === "arrowleft" || key === "h" ? -1 : key === "arrowright" || key === "l" ? 1 : 0;
       if (!direction) return;
       event.preventDefault();
@@ -223,17 +302,32 @@ export function App() {
       const fromTabs = target instanceof HTMLElement && target.closest('[role="tablist"]');
       document.getElementById(fromTabs ? `tab-${nextPage}` : "main-content")?.focus({ preventScroll: true });
     };
-    window.addEventListener("keydown", keydown);
-    return () => window.removeEventListener("keydown", keydown);
+    const keyup = (event: KeyboardEvent) => {
+      const key = event.key.toLowerCase();
+      if (isPageScrollKey(key)) keyboardScroll?.release(key);
+    };
+    window.addEventListener("keydown", keydown, { signal });
+    window.addEventListener("keyup", keyup, { signal });
+    if (keyboardScroll) {
+      for (const type of ["blur", "focusin", "pointerdown", "wheel"]) {
+        window.addEventListener(type, keyboardScroll.stop, { passive: true, signal });
+      }
+      document.addEventListener("visibilitychange", keyboardScroll.stop, { signal });
+      reducedMotion.addEventListener("change", keyboardScroll.stop, { signal });
+    }
+    return () => {
+      controller.abort();
+      keyboardScroll?.stop();
+    };
   }, [activePage, selectPage]);
 
   useEffect(() => {
     // Keep legacy activity links usable without scrolling to a hidden panel.
     const canonicalHash = `#${pageFromHash()}`;
-    if (location.hash !== canonicalHash && location.hash !== `#${STREAK_CARD_ID}`) {
+    if (location.hash !== canonicalHash && location.hash !== `#${STREAK_CARD_ID}` && location.hash !== ACTIVITY_DEMO_HASH) {
       history.replaceState(null, "", canonicalHash);
     }
-    const syncPage = () => navigateTo(pageFromHash());
+    const syncPage = () => navigateTo(pageFromHash(), location.hash === ACTIVITY_DEMO_HASH);
     window.addEventListener("hashchange", syncPage);
     window.addEventListener("popstate", syncPage);
     return () => {
@@ -243,28 +337,37 @@ export function App() {
   }, [navigateTo]);
 
   useLayoutEffect(() => {
+    if (activityDemo) {
+      document.getElementById("activity-demo-title")?.focus({ preventScroll: true });
+      window.scrollTo({ top: 0, behavior: "instant" });
+      return;
+    }
     if (activePage !== "activity" || location.hash !== `#${STREAK_CARD_ID}`) return;
     const card = document.getElementById(STREAK_CARD_ID);
     card?.focus({ preventScroll: true });
     card?.scrollIntoView({ block: "start" });
-  }, [activePage]);
+  }, [activePage, activityDemo]);
 
   useEffect(() => {
     document.documentElement.lang = preferences.language;
     document.querySelector('meta[name="description"]')?.setAttribute("content", copy.description);
-    const pageTitle = activePage === "pomodoro" ? copy.modeLabels[timer.mode] : tabs[activePage].label;
+    const pageTitle = activityDemo ? copy.activityDemo.title : activePage === "pomodoro" ? copy.modeLabels[timer.mode] : tabs[activePage].label;
     document.title = `${isRunning || timer.status === "paused" || completed ? `${time} · ` : ""}${pageTitle} · Dyntick`;
-  }, [time, timer.mode, timer.status, isRunning, completed, copy, preferences.language, activePage]);
+  }, [time, timer.mode, timer.status, isRunning, completed, copy, preferences.language, activePage, activityDemo]);
 
   useEffect(() => {
-    // Keep the application palette in sync with the Astryx controls.
-    document.documentElement.dataset.theme = preferences.theme;
-  }, [preferences.theme]);
+    const root = document.documentElement;
+    root.dataset.theme = preferences.theme;
+    const favicon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+    const brandColor = getComputedStyle(root).getPropertyValue("--button").trim();
+    if (favicon && brandColor) favicon.href = brandFaviconHref(brandColor);
+  }, [preferences.theme, isDark]);
 
   useEffect(() => {
     if (activePage !== "pomodoro") return;
     const keydown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.repeat || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (document.querySelector("dialog[open][data-closing]")) return;
       const target = event.target;
       if (target instanceof HTMLElement && target.isContentEditable) return;
       if (target instanceof Element && target.closest(
@@ -293,11 +396,11 @@ export function App() {
         }}>{copy.skipToContent}</a>
         <div className="workspace">
           <header className="topbar">
-            <a className="brand" href="#pomodoro" aria-label={copy.brandLabel}
-              onClick={(event) => { event.preventDefault(); selectPage("pomodoro"); }}>
+            <a className="brand" href="#dashboard" aria-label={copy.brandLabel}
+              onClick={(event) => { event.preventDefault(); selectPage("dashboard"); }}>
               <span className="brand-mark"><BrandMark /></span><span className="button-label">Dyntick<span className="brand-dot">.</span></span>
             </a>
-            <nav className="main-nav" role="tablist" aria-label={copy.mainNavigation}
+            <nav className="main-nav" role="tablist" aria-label={copy.mainNavigation} data-demo-panel={activityDemo || undefined}
               style={{ "--page-count": STUDY_PAGES.length, "--active-page": STUDY_PAGES.indexOf(activePage) } as CSSProperties}
               onKeyDown={(event) => {
                 if (event.repeat || event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -312,19 +415,19 @@ export function App() {
                 selectPage(STUDY_PAGES[nextIndex]);
                 elements[nextIndex].focus({ preventScroll: true });
               }}>
-              {STUDY_PAGES.map((page) => (
-                <button type="button" key={page} id={`tab-${page}`} role="tab"
-                  aria-controls={`panel-${page}`} aria-selected={activePage === page}
+              {STUDY_PAGES.map((page) => {
+                const countdown = page === "pomodoro" ? navCountdown : null;
+                return <button type="button" key={page} id={`tab-${page}`} role="tab"
+                  aria-controls={`panel-${page}`} aria-selected={visiblePage === page} aria-label={countdown ? tabs[page].label : undefined}
                   tabIndex={activePage === page ? 0 : -1} onClick={() => selectPage(page)}>
-                  <Icon name={tabs[page].icon} width="18" height="18" /><span className="button-label">{tabs[page].label}</span>
-                </button>
-              ))}
+                  <Icon name={tabs[page].icon} width="18" height="18" />
+                  <span className={countdown ? "button-label nav-countdown" : "button-label"}>{countdown ?? tabs[page].label}</span>
+                </button>;
+              })}
             </nav>
             <div className="topbar-actions">
-              <LanguagePicker language={preferences.language} label={copy.languageSelector} disabled={controlsDisabled}
-                onChange={(language) => savePreferences({ ...preferences, language })} />
               <Button label={isDark ? copy.lightTheme : copy.darkTheme} variant="ghost"
-                isIconOnly icon={<Icon name={isDark ? "sun" : "moon"} />} className="icon-button" isDisabled={controlsDisabled}
+                isIconOnly icon={<Icon name={isDark ? "sun" : "moon"} />} className="icon-button theme-button" isDisabled={controlsDisabled}
                 onClick={() => savePreferences({ ...preferences, theme: isDark ? "light" : "dark" })} />
             </div>
           </header>
@@ -349,7 +452,15 @@ export function App() {
               </div>}
             </header>
 
-            <StudyPages active={activePage} direction={direction} pages={{
+            {sample && (visiblePage === "activity" || visiblePage === "pomodoro") &&
+              <p className="activity-demo-notice" role="status">{copy.activityDemo.active}</p>}
+            {sampleExamsEnabled && (visiblePage === "dashboard" || visiblePage === "planning") &&
+              <p className="activity-demo-notice" role="status">{copy.activityDemo.examsActive}</p>}
+            <StudyPages active={visiblePage} direction={direction} pages={{
+              dashboard: <DashboardPage key={sampleExamsEnabled ? "sample" : "live"} exams={visibleExams} active={visiblePage === "dashboard"}
+                creditSystem={examCreditSystem} gradeSystem={examGradeSystem} dateFormat={preferences.dateFormat} sessionMonths={pomodoro.sessionMonths}
+                today={todayKey} messages={copy} disabled={examDisabled} saving={examSaving}
+                status={sampleExamsEnabled || syncState === "saving" ? "" : syncMessage} onChange={changeExam} />,
               pomodoro: <div className="focus-layout">
               <section className="timer-panel" aria-label={copy.pomodoroTimer}>
                 <p className="sr-only" role="status">{status}</p>
@@ -405,15 +516,19 @@ export function App() {
               </aside>
               </div>,
               activity: activityPage,
-              planning: <PlanningPage active={activePage === "planning"} exams={pomodoro.exams} creditSystem={preferences.creditSystem} sessionMonths={pomodoro.sessionMonths}
-                monthLabels={monthLabels} dateFormat={preferences.dateFormat} now={now} currentYear={currentPlanningYear}
-                preferredYear={preferences.planningYear} yearChoices={planningYears}
-                disabled={controlsDisabled} status={syncMessage} copy={copy} onChange={pomodoro.changePlanning} />,
+              planning: <PlanningPage key={sampleExamsEnabled ? "sample" : "live"} active={visiblePage === "planning"}
+                exams={visibleExams} creditSystem={examCreditSystem} sessionMonths={pomodoro.sessionMonths}
+                monthLabels={monthLabels} gradeSystem={examGradeSystem} dateFormat={preferences.dateFormat} today={todayKey} currentYear={currentPlanningYear}
+                preferredYear={sampleExamsEnabled ? null : preferences.planningYear} yearChoices={visiblePlanningYears}
+                disabled={examDisabled} saving={examSaving} status={sampleExamsEnabled || syncState === "saving" ? "" : syncMessage}
+                copy={copy} onChange={changeExam} />,
               settings: <SettingsPage preferences={preferences} active={activePage === "settings"} disabled={controlsDisabled}
                 activityYears={activityYears} planningYears={planningYears} sessionMonths={pomodoro.sessionMonths} monthLabels={monthLabels}
                 status={syncMessage} onSessionMonthsChange={pomodoro.changePlanning} onSave={savePreferences}
                 onPreviewSound={pomodoro.previewSound} />,
             }} />
+            {activityDemo && <ActivityDemoPanel settings={sampleSettings} onChange={changeSampleSettings} copy={copy}
+              examSettings={sampleExamSettings} onSampleExamsChange={changeSampleExamSettings} onRegenerateSampleExams={regenerateSampleExams} />}
 
             <SiteFooter copy={copy} />
           </main>

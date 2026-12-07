@@ -10,9 +10,18 @@ export const DEFAULT_SESSION_MONTHS: Readonly<SessionMonths> = { winter: [1, 2],
 
 export const MAX_EXAM_NAME_LENGTH = 80;
 export const MAX_EXAM_CREDITS = 100;
-export const FIRST_ACADEMIC_YEAR = 2026;
+export const MAX_EXAM_GRADE_LENGTH = 24;
+export const FIRST_ACADEMIC_YEAR = 2025;
 export const CREDIT_SYSTEMS = ["CFU", "ECTS", "CATS"] as const;
 export type CreditSystem = typeof CREDIT_SYSTEMS[number];
+export const GRADE_SYSTEMS = ["free", "outOf30", "letter", "percentage"] as const;
+export type GradeSystem = typeof GRADE_SYSTEMS[number];
+type GradeRangeSystem = Exclude<GradeSystem, "free">;
+
+const LETTER_GRADES = ["F", "E", "D", "C", "B", "A"].flatMap((letter) => [`${letter}-`, letter, `${letter}+`]);
+export const NO_GRADE_POSITION = -1;
+const GRADE_RANGE_MAXIMUM = { outOf30: 30, letter: LETTER_GRADES.length - 1, percentage: 100 } as const;
+
 export const DATE_FORMATS = ["dmy", "mdy", "ymd"] as const;
 export type DateFormat = typeof DATE_FORMATS[number];
 
@@ -24,6 +33,54 @@ const DATE_INPUT_PATTERNS: Record<DateFormat, RegExp> = {
 
 export function isCreditSystem(value: unknown): value is CreditSystem {
   return CREDIT_SYSTEMS.some((system) => system === value);
+}
+
+export function isGradeSystem(value: unknown): value is GradeSystem {
+  return GRADE_SYSTEMS.some((system) => system === value);
+}
+
+export function acceptsExamGradeInput(input: string, system: GradeSystem): boolean {
+  if (system === "outOf30") return /^[\d/\s]*$/.test(input);
+  if (system === "percentage") return /^[\d.,%\s]*$/.test(input);
+  if (system === "letter") return /^[A-F+−\s-]*$/i.test(input);
+  return true;
+}
+
+// An empty grade clears the value. Undefined indicates an invalid entry.
+export function parseExamGrade(input: string, system: GradeSystem): string | null | undefined {
+  const grade = input.trim();
+  if (!grade) return null;
+  if (grade.length > MAX_EXAM_GRADE_LENGTH) return undefined;
+  if (system === "free") return grade;
+  if (system === "outOf30") {
+    if (/^30(?:\s*\/\s*30)?\s*(?:l|e\s+lode|cum\s+laude)$/i.test(grade)) return "30L";
+    const points = /^(\d{1,2})(?:\s*\/\s*30)?$/.exec(grade)?.[1];
+    return points !== undefined && Number(points) <= GRADE_RANGE_MAXIMUM.outOf30 ? `${Number(points)}/30` : undefined;
+  }
+  if (system === "letter") {
+    const letter = grade.toUpperCase().replace("−", "-");
+    return /^[A-F][+-]?$/.test(letter) ? letter : undefined;
+  }
+  const percentage = /^(\d{1,3}(?:[.,]\d{1,2})?)\s*%?$/.exec(grade)?.[1];
+  if (percentage === undefined) return undefined;
+  const value = Number(percentage.replace(",", "."));
+  return value <= GRADE_RANGE_MAXIMUM.percentage ? `${value}%` : undefined;
+}
+
+export function examGradeRange(system: GradeRangeSystem, grade: string | null | undefined) {
+  const max = GRADE_RANGE_MAXIMUM[system];
+  const position = grade ? system === "letter" ? LETTER_GRADES.indexOf(grade) : Math.round(Number.parseFloat(grade)) : NO_GRADE_POSITION;
+  return { system, max, position };
+}
+
+export function examGradeFromPosition(system: GradeRangeSystem, position: number): string {
+  if (position === NO_GRADE_POSITION) return "";
+  if (system === "outOf30") return `${position}/30`;
+  return system === "letter" ? LETTER_GRADES[position] ?? "" : String(position);
+}
+
+export function examGradeBadge(grade: string): string {
+  return /^([0-2]?\d|30)\s*\/\s*30$/.exec(grade)?.[1] ?? grade;
 }
 
 export function isDateFormat(value: unknown): value is DateFormat {
@@ -38,6 +95,111 @@ export interface Exam {
   credits: number;
   examDate: string | null;
   completed: boolean;
+  grade: string | null;
+}
+
+export function examRoadmap(exams: readonly Exam[]) {
+  const byMonth = new Map<string, Map<string, Exam[]>>();
+
+  for (const exam of exams) {
+    const date = exam.examDate;
+    if (!isExamDate(date)) continue;
+
+    const month = date.slice(0, 7);
+    const days = byMonth.get(month) ?? new Map<string, Exam[]>();
+    byMonth.set(month, days);
+    const dailyExams = days.get(date) ?? [];
+    dailyExams.push(exam);
+    days.set(date, dailyExams);
+  }
+  return byMonth;
+}
+
+export function examCalendarWeeks(month: string) {
+  const first = new Date(`${month}-01T00:00:00Z`);
+  const start = (first.getUTCDay() + 6) % 7;
+  const last = new Date(first);
+  last.setUTCMonth(last.getUTCMonth() + 1, 0);
+  const days = last.getUTCDate();
+
+  return Array.from({ length: Math.ceil((start + days) / 7) }, (_, week) =>
+    Array.from({ length: 7 }, (_, weekday) => {
+      const day = week * 7 + weekday - start + 1;
+      return day >= 1 && day <= days ? `${month}-${String(day).padStart(2, "0")}` : null;
+    }));
+}
+
+export function adjacentExamMonth(month: string, offset: -1 | 1): string | null {
+  const date = new Date(`${month}-01T00:00:00Z`);
+  date.setUTCMonth(date.getUTCMonth() + offset);
+  const year = date.getUTCFullYear();
+  return year >= 1 && year <= 9999 ? date.toISOString().slice(0, 7) : null;
+}
+
+function gradePoints(grade: string): { system: GradeSystem; value: number } | null {
+  if (/^[+-]?\d+(?:[.,]\d+)?$/.test(grade)) {
+    return { system: "free", value: Number(grade.replace(",", ".")) };
+  }
+  const outOf30 = parseExamGrade(grade, "outOf30");
+  if (outOf30) return { system: "outOf30", value: Number.parseFloat(outOf30) };
+  if (grade.endsWith("%")) {
+    const percentage = parseExamGrade(grade, "percentage");
+    return percentage ? { system: "percentage", value: Number.parseFloat(percentage) } : null;
+  }
+  const letter = parseExamGrade(grade, "letter");
+  return letter ? { system: "letter", value: LETTER_GRADES.indexOf(letter) } : null;
+}
+
+export type GradeAverage = { system: GradeSystem; value: number };
+type GradeTrendExam = { id: string; name: string; grade: string };
+type GradedDay = { weightedSum: number; credits: number; exams: GradeTrendExam[] };
+export type GradeTrendPoint = { date: string; value: number; exams: readonly GradeTrendExam[] };
+
+export function examProgress(exams: readonly Exam[]) {
+  const totals = new Map<GradeSystem, { sum: number; count: number; weightedSum: number; credits: number }>();
+  const gradesByDate = new Map<string, GradedDay>();
+  let completed = 0;
+  for (const exam of exams) {
+    if (!exam.completed) continue;
+    completed++;
+    const grade = exam.grade?.trim();
+    if (!grade) continue;
+    const points = gradePoints(grade);
+    if (!points) continue;
+    const total = totals.get(points.system) ?? { sum: 0, count: 0, weightedSum: 0, credits: 0 };
+    total.sum += points.value;
+    total.count++;
+    const weightedGrade = points.value * exam.credits;
+    total.weightedSum += weightedGrade;
+    total.credits += exam.credits;
+    totals.set(points.system, total);
+    if (points.system === "outOf30" && exam.credits > 0 && isExamDate(exam.examDate)) {
+      const daily: GradedDay = gradesByDate.get(exam.examDate) ?? { weightedSum: 0, credits: 0, exams: [] };
+      daily.weightedSum += weightedGrade;
+      daily.credits += exam.credits;
+      daily.exams.push({ id: exam.id, name: exam.name, grade });
+      gradesByDate.set(exam.examDate, daily);
+    }
+  }
+  const averages: GradeAverage[] = [];
+  const weightedAverages: GradeAverage[] = [];
+  for (const system of GRADE_SYSTEMS) {
+    const total = totals.get(system);
+    if (!total) continue;
+    averages.push({ system, value: total.sum / total.count });
+    if (total.credits > 0) weightedAverages.push({ system, value: total.weightedSum / total.credits });
+  }
+  const weightedOutOf30 = weightedAverages.find(({ system }) => system === "outOf30")?.value;
+  const graduationBase = weightedOutOf30 === undefined ? null : weightedOutOf30 * 110 / 30;
+  let weightedSum = 0;
+  let credits = 0;
+  const gradeTrend: GradeTrendPoint[] = [...gradesByDate.entries()].sort(([a], [b]) => a.localeCompare(b))
+    .map(([date, daily]) => {
+      weightedSum += daily.weightedSum;
+      credits += daily.credits;
+      return { date, value: weightedSum / credits, exams: daily.exams };
+    });
+  return { completed, averages, weightedAverages, graduationBase, gradeTrend };
 }
 
 export type ExamZone = ExamSession | "unscheduled" | "completed";
@@ -82,10 +244,10 @@ export function nextUpcomingExam(exams: readonly Exam[], today: string) {
   return next && { ...next, daysUntil: (Date.parse(next.date) - Date.parse(today)) / 86_400_000 };
 }
 
-export type ExamPatch = Partial<Pick<Exam, "name" | "session" | "credits" | "examDate" | "completed">>;
+export type ExamPatch = Partial<Pick<Exam, "name" | "session" | "credits" | "examDate" | "completed" | "grade">>;
 
 export type ExamAction =
-  | { type: "exam.create"; exam: Omit<Exam, "credits" | "examDate" | "completed"> & Partial<Pick<Exam, "credits" | "examDate" | "completed">> }
+  | { type: "exam.create"; exam: Pick<Exam, "id" | "academicYear" | "name" | "session"> & ExamPatch }
   | { type: "exam.update"; id: string; patch: ExamPatch }
   | { type: "exam.delete"; id: string };
 
@@ -104,6 +266,13 @@ export function isExamDate(value: unknown): value is string {
   if (typeof value !== "string" || value.length !== 10 || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith("0000")) return false;
   const timestamp = Date.parse(value);
   return Number.isFinite(timestamp) && new Date(timestamp).toISOString().slice(0, 10) === value;
+}
+
+export function examSessionForDate(date: string | null, sessionMonths: Readonly<SessionMonths>): ExamSession | null {
+  if (!isExamDate(date)) return null;
+  const month = Number(date.slice(5, 7));
+  const matches = EXAM_SESSIONS.filter((session) => sessionMonths[session].some((configuredMonth) => configuredMonth === month));
+  return matches.length === 1 ? matches[0] : null;
 }
 
 export function formatExamDate(date: string, format: DateFormat): string {
@@ -130,7 +299,7 @@ export function isPlanningYear(value: unknown): value is number {
 }
 
 export function planningAcademicYears(current: number, exams: readonly Exam[], preferred: number | null): number[] {
-  const candidates = [current - 1, current, current + 1, preferred, ...exams.map((exam) => exam.academicYear)];
+  const candidates = [FIRST_ACADEMIC_YEAR, current - 1, current, current + 1, preferred, ...exams.map((exam) => exam.academicYear)];
   return [...new Set(candidates.filter(isPlanningYear))].sort((left, right) => right - left);
 }
 

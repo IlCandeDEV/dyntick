@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "./Icons.tsx";
 import { cyclePhases, cycleLayout } from "./cycle.ts";
 import type { Messages } from "./i18n.ts";
 import type { Preferences, TimerState } from "./timer.ts";
 
-export function CycleMap({ preferences, timer, copy }: { preferences: Preferences; timer: TimerState; copy: Messages }) {
+export const CycleMap = memo(function CycleMap({ preferences, timer, copy }: { preferences: Preferences; timer: TimerState; copy: Messages }) {
   const viewport = useRef<HTMLDivElement>(null);
   const [availableWidth, setAvailableWidth] = useState(280);
   const [inspection, setInspection] = useState<string | null>(null);
@@ -77,4 +77,4 @@ export function CycleMap({ preferences, timer, copy }: { preferences: Preference
       <p className="study-card-note"><Icon name="info" width="16" height="16" /><span>{copy.cycleRepeats}</span></p>
     </section>
   );
-}
+});
