@@ -82,6 +82,15 @@ async function startExamDrag(page: Page, source: Locator, target: Locator) {
   await page.mouse.move(targetX + 1, targetY);
 }
 
+async function dropExam(page: Page, source: Locator, target: Locator, destination: Locator) {
+  await startExamDrag(page, source, target);
+  try {
+    await destination.and(page.locator('[data-drop-active="true"]')).waitFor();
+  } finally {
+    await page.mouse.up();
+  }
+}
+
 async function verifySlowExamDrop(page: Page, examId: string, origin: ExamZone, destination: ExamZone) {
   const destinationZone = page.locator(`[data-exam-zone="${destination}"]`);
   const floatingExam = page.locator(".exam-drag-preview > .exam-tile");
@@ -2403,7 +2412,7 @@ try {
     return Math.abs(list.width - zone.width) < 1 && Math.abs(list.right - completed.right) < 1 &&
       Math.abs(list.height - card.height - 18) < 1 && style.padding === "8px" && style.columnGap === "10px";
   }), "Unscheduled fits a single card with even 8px padding and keeps the full drop zone");
-  await unscheduledTile.dragTo(winter.getByText("No exams planned", { exact: true }));
+  await dropExam(page, unscheduledTile, winter.getByText("No exams planned", { exact: true }), winter);
   await winterTile.getByText("9 CFU", { exact: true }).waitFor();
   await winterDate.filter({ hasText: europeanDate }).waitFor();
   const winterTotals = winter.getByTestId("exam-zone-totals");
@@ -2450,15 +2459,12 @@ try {
   const savedBeforeFailure = await snapshot();
   let rejectDropSave!: () => void;
   const failedDropGate = new Promise<void>((resolve) => { rejectDropSave = resolve; });
-  const highlightedWinter = winter.and(page.locator('[data-drop-active="true"]'));
   await page.route("**/api/action", async (route) => {
     await failedDropGate;
     await route.fulfill({ status: 409, json: { state: savedBeforeFailure } });
   }, { times: 1 });
   try {
-    await startExamDrag(page, summerTile, winterNeighbour);
-    await highlightedWinter.waitFor();
-    await page.mouse.up();
+    await dropExam(page, summerTile, winterNeighbour, winter);
     await winterTile.waitFor();
   } finally {
     rejectDropSave();
@@ -2467,9 +2473,7 @@ try {
   await summerTile.and(page.locator("button:not(:disabled)")).waitFor();
   await winterTile.waitFor({ state: "detached" });
   await waitForEntrance(winterNeighbour.locator(".."));
-  await startExamDrag(page, summerTile, winterNeighbour);
-  await highlightedWinter.waitFor();
-  await page.mouse.up();
+  await dropExam(page, summerTile, winterNeighbour, winter);
   await winterTile.waitFor();
   await ready(page);
   equal((await snapshot()).exams.find(({ id }) => id === createdExam.id)?.session, "winter", "Retrying the rejected drop saves the move");
@@ -2579,10 +2583,14 @@ try {
   await workloadCard.locator('.exam-workloads [data-workload="heavy"]').filter({ hasText: /^Heavy$/ }).waitFor();
   await winterTotals.getByText("16 CATS", { exact: true }).waitFor();
   const completedExams = page.getByRole("region", { name: "Completed", exact: true });
-  await resitTile.dragTo(completedExams.getByText("No completed exams", { exact: true }));
+  await ready(page);
+  await dropExam(page, resitTile, completedExams.getByText("No completed exams", { exact: true }), completedExams);
   const completedTile = completedExams.getByRole("button", { name: examName });
-  await completedExams.getByTestId("exam-zone-totals").getByText("100 CATS", { exact: true }).waitFor();
   await completedTile.locator(dateOnTile).waitFor();
+  await ready(page);
+  equal((await snapshot()).exams.find(({ id }) => id === createdExam.id)?.completed, true, "Dropping the exam into Completed saves its status");
+  const completedTotals = completedExams.getByTestId("exam-zone-totals").locator("span");
+  deepEqual(await completedTotals.allTextContents(), ["1 exam", "100 CATS"], "Completed includes the exam’s credits");
   const completedToggle = completedExams.getByRole("button", { name: "Completed", exact: true });
   const completedContent = completedExams.locator("#exam-zone-completed-content");
   const expandedHeight = await completedContent.evaluate((content) => content.getBoundingClientRect().height);
@@ -2591,7 +2599,7 @@ try {
   await completedTile.waitFor({ state: "hidden" });
   await completedContent.waitFor({ state: "hidden" });
   equal(await completedContent.evaluate((content) => content.getBoundingClientRect().height), 0);
-  await completedExams.getByTestId("exam-zone-totals").getByText("100 CATS", { exact: true }).waitFor();
+  deepEqual(await completedTotals.allTextContents(), ["1 exam", "100 CATS"], "Collapsing Completed keeps its totals visible");
   await completedToggle.press("Enter");
   equal(await completedToggle.getAttribute("aria-expanded"), "true");
   await waitForEntrance(completedContent);
