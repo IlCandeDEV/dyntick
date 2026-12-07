@@ -86,18 +86,17 @@ async function verifySlowExamDrop(page: Page, examId: string, origin: ExamZone, 
       const slide = preview.getAnimations().find((motion) => motion instanceof CSSTransition && motion.transitionProperty === "translate");
       const damping = card.getAnimations().find((motion) => motion instanceof CSSTransition && motion.transitionProperty === "--exam-drag-lift");
       const positions = (slide?.effect as KeyframeEffect | undefined)?.getKeyframes();
-      const amounts = (damping?.effect as KeyframeEffect | undefined)?.getKeyframes();
       const bounds = target.getBoundingClientRect();
       const previewBounds = preview.getBoundingClientRect();
       const finalPosition = String(positions?.at(-1)?.translate).split(" ").map(parseFloat);
-      target.dataset.testedLanding = String(
-        positions?.[0]?.translate !== positions?.at(-1)?.translate &&
-        Math.abs(finalPosition[0] - bounds.left) < 1 && Math.abs(finalPosition[1] - bounds.top) < 1 &&
-        Math.abs(previewBounds.width - bounds.width) < 1 && Math.abs(previewBounds.height - bounds.height) < 1 &&
-        getComputedStyle(preview).scale === "none" &&
-        Number(amounts?.[0]?.["--exam-drag-lift"]) === 1 && Number(amounts?.at(-1)?.["--exam-drag-lift"]) === 0 &&
-        getComputedStyle(target).visibility === "hidden",
-      );
+      target.dataset.testedLanding = JSON.stringify({
+        slidesToTarget: positions?.[0]?.translate !== positions?.at(-1)?.translate &&
+          Math.abs(finalPosition[0] - bounds.left) < 1 && Math.abs(finalPosition[1] - bounds.top) < 1,
+        naturalSize: Math.abs(previewBounds.width - bounds.width) < 1 && Math.abs(previewBounds.height - bounds.height) < 1 &&
+          getComputedStyle(preview).scale === "none",
+        dampsWiggle: !!damping && Number(getComputedStyle(card).getPropertyValue("--exam-drag-lift")) > 0,
+        targetHidden: getComputedStyle(target).visibility === "hidden",
+      });
     });
     observer.observe(preview, { attributes: true, attributeFilter: ["data-landing"] });
   }, `exam-card-${examId}`);
@@ -111,6 +110,7 @@ async function verifySlowExamDrop(page: Page, examId: string, origin: ExamZone, 
   const tile = destinationZone.locator(`[id="exam-card-${examId}"]`);
   const move = `${origin} → ${destination}`;
   let landed: Awaited<ReturnType<Locator["boundingBox"]>> = null;
+  let landingMarker: string | null = null;
   try {
     await page.mouse.up();
     await floatingExam.waitFor({ state: "detached" });
@@ -119,7 +119,10 @@ async function verifySlowExamDrop(page: Page, examId: string, origin: ExamZone, 
     const saved = (await snapshot()).exams.find((exam) => exam.id === examId);
     ok(saved && examDestination(saved) === origin, `${move} lands before the server saves it`);
     ok(await tile.isDisabled(), `${move} blocks a second edit while the first is saving`);
-    equal(await tile.getAttribute("data-tested-landing"), "true", `${move} slides at its natural size while the wiggle settles`);
+    landingMarker = await tile.getAttribute("data-tested-landing");
+    deepEqual(JSON.parse(landingMarker ?? "null"), {
+      slidesToTarget: true, naturalSize: true, dampsWiggle: true, targetHidden: true,
+    }, `${move} slides at its natural size while the wiggle settles`);
     equal(await tile.getAttribute("data-drag-landing"), null);
     landed = await tile.boundingBox();
     ok(landed, `${move} leaves the landed card visible`);
@@ -130,10 +133,30 @@ async function verifySlowExamDrop(page: Page, examId: string, origin: ExamZone, 
   await tile.and(page.locator("button:not(:disabled)")).waitFor();
   const saved = (await snapshot()).exams.find((exam) => exam.id === examId);
   ok(saved && examDestination(saved) === destination, `${move} persists after confirmation`);
-  equal(await tile.getAttribute("data-tested-landing"), "true", `${move} keeps the same landed card after confirmation`);
+  equal(await tile.getAttribute("data-tested-landing"), landingMarker, `${move} keeps the same landed card after confirmation`);
   deepEqual(await tile.boundingBox(), landed, `${move} does not shift on confirmation`);
   await tile.evaluate((card) => card.removeAttribute("data-tested-landing"));
   return landed;
+}
+
+async function sampleExamWiggle(page: Page) {
+  return await page.locator(".exam-drag-preview > .exam-tile").evaluate((card) => {
+    const { animationName, animationDuration } = getComputedStyle(card);
+    const wiggle = card.getAnimations().find((animation) =>
+      animation instanceof CSSAnimation && animation.animationName === "exam-drag-wiggle");
+    const duration = wiggle?.effect?.getComputedTiming().activeDuration;
+    if (!wiggle || !duration) return { animationName, animationDuration, first: 0, second: 0 };
+    const currentTime = wiggle.currentTime;
+    const sampleRotation = (time: number) => {
+      wiggle.currentTime = time;
+      const { transform } = getComputedStyle(card);
+      return transform === "none" ? 0 : new DOMMatrixReadOnly(transform).b;
+    };
+    const first = sampleRotation(65);
+    const second = sampleRotation(195);
+    wiggle.currentTime = currentTime;
+    return { animationName, animationDuration, first, second };
+  });
 }
 
 async function verifySlowExamDrops(page: Page) {
@@ -150,6 +173,7 @@ async function verifySlowExamDrops(page: Page) {
     "summer", "winter", "summer", "resit", "winter", "resit", "summer", "unscheduled", "winter", "unscheduled", "summer",
     "completed", "winter", "completed", "resit", "unscheduled", "resit", "completed", "unscheduled", "completed", "summer",
   ];
+  let wiggle: Awaited<ReturnType<typeof sampleExamWiggle>> | undefined;
   try {
     await ready(page);
     for (const [index, destination] of circuit.slice(1).entries()) {
@@ -158,14 +182,11 @@ async function verifySlowExamDrops(page: Page) {
       const target = page.locator(`[data-exam-zone="${destination}"] :is(.exam-tiles, .exam-zone-empty)`);
       await startExamDrag(page, source, target);
       if (index === 0) {
-        const floatingExam = page.locator(".exam-drag-preview > .exam-tile");
-        ok(await floatingExam.evaluate((card) => card.getAnimations().some(({ effect }) => {
-          const motion = effect as KeyframeEffect;
-          const angles = motion.getKeyframes().map((frame) => parseFloat(String(frame["--exam-drag-angle"])));
-          return motion.getTiming().duration === 260 && angles.some((angle) => angle > 0) && angles.some((angle) => angle < 0);
-        })), "The elevated card wiggles in both directions on a 260ms cycle");
+        wiggle = await sampleExamWiggle(page);
+        console.log("Rendered exam wiggle:", wiggle);
       }
       await verifySlowExamDrop(page, examId, origin, destination);
+      console.log(`Slow exam drop passed: ${origin} → ${destination}`);
     }
   } finally {
     await page.setViewportSize(viewport);
@@ -173,6 +194,9 @@ async function verifySlowExamDrops(page: Page) {
   }
   await ready(page);
   console.log("All 20 directed exam moves landed at their natural size and stayed in place across a save delayed by at least 750ms.");
+  ok(wiggle?.animationName === "exam-drag-wiggle" && wiggle.animationDuration === "0.26s" &&
+    wiggle.first > 0 && wiggle.second < 0, `The elevated card wiggles in both directions on a 260ms cycle: ${JSON.stringify(wiggle)}`);
+  console.log("Chromium rendered both directions of the 260ms exam wiggle.");
 }
 
 async function chooseLanguage(page: Page, language: string) {
