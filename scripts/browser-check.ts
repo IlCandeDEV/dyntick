@@ -1430,8 +1430,9 @@ try {
   await defaultPlanningYearMenu.getByRole("option", { name: "2025–2026", exact: true }).waitFor();
   await page.keyboard.press("Escape");
   await defaultPlanningYearMenu.waitFor({ state: "hidden" });
-  await planningSettings.getByRole("combobox", { name: "Grade system", exact: true }).filter({ hasText: "Free text" })
-    .locator('svg[data-icon="medal"]').waitFor();
+  const gradeSystemSetting = planningSettings.locator(".planning-grade-setting");
+  await gradeSystemSetting.getByRole("combobox", { name: "Grade system", exact: true }).filter({ hasText: "Free text" }).waitFor();
+  await gradeSystemSetting.locator('.select-trigger svg[data-icon="medal"]').waitFor();
   ok(await page.locator(".settings-surface").evaluate((surface) => {
     const controls = (category: string) => [...surface.querySelectorAll(
       `[aria-labelledby="settings-${category}-title"] .settings-select-row [role="combobox"]`,
