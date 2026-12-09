@@ -1,4 +1,4 @@
-import { isCreditSystem, isDateFormat, isGradeSystem, isPlanningYear } from "./planning.ts";
+import { defaultGradeSystem, isCreditSystem, isDateFormat, isGradeSystem, isPlanningYear } from "./planning.ts";
 import {
   createTimer,
   DEFAULT_PREFERENCES,
@@ -60,7 +60,7 @@ export function parsePreferences(raw: string | null): Preferences {
     }
     if (isLanguage(value.language)) defaults.language = value.language;
     if (isCreditSystem(value.creditSystem)) defaults.creditSystem = value.creditSystem;
-    if (isGradeSystem(value.gradeSystem)) defaults.gradeSystem = value.gradeSystem;
+    defaults.gradeSystem = isGradeSystem(value.gradeSystem) ? value.gradeSystem : defaultGradeSystem(defaults.creditSystem);
     if (isDateFormat(value.dateFormat)) defaults.dateFormat = value.dateFormat;
     if (isHourFormat(value.hourFormat)) defaults.hourFormat = value.hourFormat;
     if (isActivityYear(value.activityYear)) defaults.activityYear = value.activityYear;

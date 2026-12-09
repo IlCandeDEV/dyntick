@@ -9,13 +9,18 @@ import { SelectMenu } from "./SelectMenu.tsx";
 import type { Messages } from "./i18n.ts";
 import {
   examDestination, examGradeBadge, examZonesForYear, EXAM_SESSIONS, formatAcademicYear, formatExamDate,
-  formatSessionMonths, isExamSession,
-  type CreditSystem, type DateFormat, type Exam, type ExamAction, type ExamPatch, type ExamZone, type GradeSystem, type MonthLabel, type SessionMonths,
+  formatSessionMonths, isExamSession, reorderExams,
+  type CreditSystem, type DateFormat, type Exam, type ExamAction, type ExamZone, type GradeSystem, type MonthLabel, type SessionMonths,
 } from "./planning.ts";
 import { newClientId } from "./protocol.ts";
 
-type Drag = { examId: string; origin: ExamZone; destination?: ExamZone; released?: true };
-type ExamMove = { examId: string; destination: ExamZone; patch: ExamPatch };
+type Drag = { examId: string; origin: ExamZone; destination?: ExamZone; targetId?: string; released?: true };
+type MoveAction = Extract<ExamAction, { type: "exam.reorder" | "exam.update" }>;
+type ExamMove = { destination: ExamZone; action: MoveAction };
+
+function dropTargetId(target: EventTarget): string | undefined {
+  return target instanceof Element ? target.closest<HTMLElement>(".exam-tiles > li")?.dataset.examId : undefined;
+}
 
 function ExamGradeEmblem({ grade, label }: { grade: string; label: string }) {
   const badge = examGradeBadge(grade);
@@ -55,9 +60,12 @@ export const PlanningPage = memo(function PlanningPage({ exams, creditSystem, gr
   const year = editor?.exam.academicYear ?? selectedYear ?? preferredYear ?? currentYear;
   const years = useMemo(() => yearChoices.includes(year) ? yearChoices : [...yearChoices, year].sort((left, right) => right - left),
     [yearChoices, year]);
-  const displayedExams = useMemo(() => pendingMove
-    ? exams.map((exam) => exam.id === pendingMove.examId ? { ...exam, ...pendingMove.patch } : exam)
-    : exams, [exams, pendingMove]);
+  const displayedExams = useMemo(() => {
+    const action = pendingMove?.action;
+    if (action?.type === "exam.reorder") return reorderExams(exams, action.id, action.beforeId);
+    if (action?.type === "exam.update") return exams.map((exam) => exam.id === action.id ? { ...exam, ...action.patch } : exam);
+    return exams;
+  }, [exams, pendingMove]);
   const zones = useMemo(() => examZonesForYear(displayedExams, year), [displayedExams, year]);
   const editingLocked = disabled || pendingMove !== null;
   const currentExam = editor ? exams.find((exam) => exam.id === editor.exam.id) : undefined;
@@ -97,12 +105,14 @@ export const PlanningPage = memo(function PlanningPage({ exams, creditSystem, gr
 
   useEffect(() => {
     if (!pendingMove) return;
-    const saved = exams.find((exam) => exam.id === pendingMove.examId);
+    const saved = exams.find((exam) => exam.id === pendingMove.action.id);
+    const arrived = pendingMove.action.type === "exam.reorder"
+      ? displayedExams === exams : saved && examDestination(saved) === pendingMove.destination;
     // Keep the displayed move until the authoritative snapshot renders it too.
-    if (!saved || examDestination(saved) === pendingMove.destination) {
+    if (!saved || arrived) {
       setPendingMove((current) => current === pendingMove ? null : current);
     }
-  }, [exams, pendingMove]);
+  }, [displayedExams, exams, pendingMove]);
 
   useLayoutEffect(() => {
     if (!drag?.released) return;
@@ -128,11 +138,15 @@ export const PlanningPage = memo(function PlanningPage({ exams, creditSystem, gr
     const icon = completed ? "check" : session ? SESSION_ICONS[session] : "calendar-pending";
     const iconSize = session ? 28 : 24;
     const { exams: items, credits: totalCredits } = zones[destination];
-    const canDrop = !editingLocked && draggedExam && examDestination(draggedExam) !== destination;
+    const reordering = drag?.origin === destination;
+    const reorderTargetId = reordering && drag?.destination === destination ? drag.targetId : undefined;
+    const canDrop = !editingLocked && draggedExam && (!reordering || (items.length > 1 && (!completed || completedOpen)));
     const content = items.length > 0 ? <ul className="exam-tiles">
-      {items.map((exam) => <li key={exam.id}>
+      {items.map((exam) => <li key={exam.id} data-exam-id={exam.id}>
         <button type="button" id={`exam-card-${exam.id}`} className="exam-tile secondary-card" disabled={editingLocked} draggable={!editingLocked}
-          data-dragging={exam.id === drag?.examId && drag.origin === destination} aria-haspopup="dialog"
+          data-dragging={exam.id === drag?.examId && reordering && !drag?.released}
+          data-reorder-target={(exam.id === reorderTargetId && exam.id !== drag?.examId) || undefined}
+          aria-haspopup="dialog"
           onClick={() => setEditor({ exam, creating: false })}
           onDragStart={(event) => {
             event.dataTransfer.setData("text/plain", exam.id);
@@ -170,7 +184,8 @@ export const PlanningPage = memo(function PlanningPage({ exams, creditSystem, gr
           if (!canDrop || !drag) return;
           event.preventDefault();
           event.dataTransfer.dropEffect = "move";
-          if (drag.destination !== destination) setDrag({ ...drag, destination });
+          const targetId = reordering ? dropTargetId(event.target) : undefined;
+          if (drag.destination !== destination || drag.targetId !== targetId) setDrag({ ...drag, destination, targetId });
         }}
         onDragLeave={(event) => {
           if (drag?.released || drag?.destination !== destination) return;
@@ -178,24 +193,35 @@ export const PlanningPage = memo(function PlanningPage({ exams, creditSystem, gr
           const { left, right, top, bottom } = event.currentTarget.getBoundingClientRect();
           if (event.clientX > left && event.clientX < right && event.clientY > top && event.clientY < bottom) return;
           setDrag((current) => current?.destination === destination && !current.released
-            ? { ...current, destination: undefined } : current);
+            ? { ...current, destination: undefined, targetId: undefined } : current);
         }}
         onDrop={(event: DragEvent<HTMLElement>) => {
-          if (!canDrop || !drag) return;
+          if (!canDrop || !drag || !draggedExam) return;
           event.preventDefault();
           if (event.dataTransfer.getData("text/plain") !== draggedExam.id) return clearDrag();
+          let action: MoveAction;
+          if (reordering) {
+            const from = items.findIndex(({ id }) => id === draggedExam.id);
+            const target = dropTargetId(event.target);
+            const to = items.findIndex(({ id }) => id === target);
+            const beforeId = to < 0 ? null : items[to + Number(from < to)]?.id ?? null;
+            if (reorderExams(exams, draggedExam.id, beforeId) === exams) return clearDrag();
+            action = { type: "exam.reorder", id: draggedExam.id, beforeId };
+          } else {
+            const patch = completed ? { completed: true } : { session, ...(draggedExam.completed ? { completed: false } : {}) };
+            action = { type: "exam.update", id: draggedExam.id, patch };
+          }
           const preview = dragPreview.current;
           if (preview) {
             preview.release(event.nativeEvent);
-            setDrag({ ...drag, destination, released: true });
+            setDrag({ ...drag, destination, targetId: undefined, released: true });
           } else {
             clearDrag();
           }
           if (completed) setCompletedOpen(true);
-          const patch = completed ? { completed: true } : { session, ...(draggedExam.completed ? { completed: false } : {}) };
-          const move = { examId: draggedExam.id, destination, patch };
+          const move = { destination, action };
           setPendingMove(move);
-          const update = onChange({ type: "exam.update", id: move.examId, patch });
+          const update = onChange(action);
           const undoMove = () => {
             if (preview && dragPreview.current === preview) clearDrag();
             setPendingMove((current) => current === move ? null : current);
@@ -233,7 +259,7 @@ export const PlanningPage = memo(function PlanningPage({ exams, creditSystem, gr
   }
 
   return <>
-    <PlanningBoard active={active} year={year} exams={displayedExams}>
+    <PlanningBoard active={active} year={year} exams={displayedExams} landingExamId={drag?.released ? drag.examId : undefined}>
       <header className="planning-header">
         <div className="planning-intro">
           <h2 id="exam-session-title">{copy.examSession}</h2>

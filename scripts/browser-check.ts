@@ -4,11 +4,11 @@ import { mkdir } from "node:fs/promises";
 import { chromium, type BrowserContext, type Locator, type Page } from "playwright";
 import { localDayKey } from "../src/activity.ts";
 import { DEFAULT_SESSION_MONTHS, examDestination, MAX_EXAM_NAME_LENGTH, type ExamZone } from "../src/planning.ts";
-import type { Snapshot } from "../src/protocol.ts";
+import { snapshotVersion, SYNC_REVISION_HEADER, SYNC_TIME_HEADER, type Snapshot } from "../src/protocol.ts";
 import { sampleActivityHistory } from "../src/sampleActivity.ts";
 import { ONBOARDING_SEEN_KEY } from "../src/storage.ts";
 import { ACTIVITY_DEMO_HASH, type StudyPage } from "../src/StudyPages.tsx";
-import { DEFAULT_PREFERENCES, FIRST_ACTIVITY_YEAR } from "../src/timer.ts";
+import { DEFAULT_PREFERENCES, FIRST_ACTIVITY_YEAR, MAX_CYCLE_SESSIONS } from "../src/timer.ts";
 
 const base = process.env.DYNTICK_TEST_URL ?? "http://127.0.0.1:18080";
 const output = ".ci-output/screenshots";
@@ -219,6 +219,38 @@ async function verifySlowExamDrops(page: Page) {
   console.log("Chromium rendered both directions of the 260ms exam wiggle.");
 }
 
+async function verifyExamReorder(page: Page) {
+  const yearLabel = await page.getByRole("combobox", { name: "Academic year", exact: true }).textContent();
+  const academicYear = Number(yearLabel?.split("–")[0]);
+  const ids = ["browser-order-first", "browser-order-middle", "browser-order-last"];
+  for (const id of ids) await action({ type: "exam.create", exam: { id, name: id, academicYear, session: null } });
+  const zone = page.locator('[data-exam-zone="unscheduled"]');
+  const source = zone.locator(`[id="exam-card-${ids[0]}"]`);
+  const target = zone.locator(`[id="exam-card-${ids[2]}"]`);
+  try {
+    await ready(page);
+    await startExamDrag(page, source, target);
+    await target.and(page.locator('[data-reorder-target="true"]')).waitFor();
+    const bounds = await target.boundingBox();
+    ok(bounds);
+    await page.mouse.move(bounds.x + bounds.width * .65, bounds.y + bounds.height / 2);
+    await Promise.all([
+      page.waitForFunction((id) => document.getElementById(`exam-card-${id}`)?.parentElement?.getAnimations().some(({ effect }) =>
+        (effect as KeyframeEffect | null)?.getKeyframes().some(({ transform }) => String(transform).startsWith("translate("))),
+      ids[1], { timeout: 5000 }),
+      verifySlowExamDrop(page, ids[0], "unscheduled", "unscheduled"),
+    ]);
+    const savedOrder = (await snapshot()).exams.filter(({ id }) => ids.includes(id)).map(({ id }) => id);
+    deepEqual(savedOrder, [ids[1], ids[2], ids[0]]);
+    deepEqual(await zone.locator(".exam-tiles > li").evaluateAll((cards) =>
+      cards.map((card) => card.getAttribute("data-exam-id"))), savedOrder);
+  } finally {
+    await page.mouse.up();
+    for (const id of ids) await action({ type: "exam.delete", id });
+  }
+  await ready(page);
+}
+
 async function chooseLanguage(page: Page, language: string) {
   await ready(page);
   const previous = await page.locator(".app-shell").getAttribute("data-page") as StudyPage;
@@ -401,6 +433,16 @@ async function verifyMobileStudyPages(page: Page) {
       return date.width > 0 && sync.width > 0 && date.left >= title.right && sync.left >= subtitle.right
         && Math.abs(centerY(title) - centerY(date)) <= 1 && Math.abs(centerY(subtitle) - centerY(sync)) <= 1;
     }), `The date and sync status align with the welcome lines at ${width}px`);
+    const sync = page.getByTestId("sync-status");
+    await sync.locator("summary").tap();
+    const syncDetails = sync.locator(".sync-details");
+    await syncDetails.getByText("This device is up to date with your Dyntick server.", { exact: true }).waitFor();
+    ok(await syncDetails.evaluate((details) => {
+      const { left, right } = details.getBoundingClientRect();
+      return left >= 0 && right <= document.documentElement.clientWidth;
+    }), `Sync details fit the screen at ${width}px`);
+    await sync.locator("summary").tap();
+    await syncDetails.waitFor({ state: "hidden" });
     const position = () => welcome.evaluate((element) => {
       const bounds = element.getBoundingClientRect();
       return { x: bounds.left, y: bounds.top + window.scrollY };
@@ -417,6 +459,26 @@ async function verifyMobileStudyPages(page: Page) {
       const panel = page.locator(`#panel-${pageName}`);
       ok(await panel.isVisible(), "The selected tab panel is visible");
       equal(await page.getByRole("tabpanel").count(), 1, "Only the selected tab exposes a tab panel");
+      if (pageName === "activity") {
+        await verifyActivityCalendar(page, 6);
+        ok(await panel.locator(".calendar-month-days .activity-cell").first().evaluate((cell) => cell.getBoundingClientRect().width >= 15),
+          `The heatmap cells remain visible at ${width}px`);
+        for (const [plot, axis] of [[".time-tracking-plot", ".time-tracking-dates"], [".focus-hours-plot", ".focus-hours-axis"]]) {
+          ok(await panel.locator(plot).evaluate((element, selector) => {
+            const labels = element.querySelectorAll(`${selector} > span`);
+            return element.scrollWidth <= element.clientWidth && getComputedStyle(labels[0]).fontSize === "11px" &&
+              Array.from(labels).slice(1).every((label, index) =>
+                labels[index].getBoundingClientRect().right <= label.getBoundingClientRect().left);
+          }, axis), `Chart axis labels fit without overlap at ${width}px`);
+        }
+      }
+      if (pageName === "planning") {
+        ok(await panel.locator(".exam-timeline").evaluate((timeline) => {
+          const zones = [...timeline.querySelectorAll(":scope > li")].map((zone) => zone.getBoundingClientRect());
+          return zones.length === 3 && zones.every((zone, index) =>
+            zone.left === zones[0].left && zone.width === zones[0].width && (index === 0 || zone.top >= zones[index - 1].bottom));
+        }), `The three Planning sessions stack without overlap at ${width}px`);
+      }
     }
   }
 }
@@ -494,6 +556,38 @@ async function verifyDesktopNotifications() {
   }
 }
 
+async function verifyBackgroundTabLoading() {
+  const context = await browser.newContext();
+  const activityChunk = /\/assets\/ActivityHistory-[^/]+\.js$/;
+  let releaseActivity = () => {};
+  const delayedImport = new Promise<void>((resolve) => { releaseActivity = resolve; });
+  try {
+    await context.addInitScript((key) => localStorage.setItem(key, "seen"), ONBOARDING_SEEN_KEY);
+    await context.route(activityChunk, async (route) => {
+      await delayedImport;
+      await route.continue();
+    });
+    const page = await context.newPage();
+    await Promise.all([page.waitForRequest(activityChunk), page.goto(base, { waitUntil: "domcontentloaded" })]);
+    const dashboard = page.getByRole("tab", { name: "Dashboard", exact: true });
+    const activity = page.getByRole("tab", { name: "Activity", exact: true });
+    equal(await dashboard.getAttribute("aria-selected"), "true", "The Activity download starts while Dashboard is selected");
+    equal(await page.locator("#panel-activity > *").count(), 0, "Preloading doesn't mount Activity");
+    await activity.click();
+    await page.waitForURL("**/#activity");
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    ok(await page.locator("#panel-dashboard").isVisible(), "Dashboard remains visible while the Activity chunk is delayed");
+    equal(await activity.getAttribute("aria-selected"), "false");
+    equal(await page.getByText("Loading…", { exact: true }).count(), 0);
+    releaseActivity();
+    await page.getByTestId("activity-calendar").waitFor();
+    equal(await activity.getAttribute("aria-selected"), "true", "Activity opens automatically once its code is available");
+  } finally {
+    releaseActivity();
+    await context.close();
+  }
+}
+
 async function verifyResponsiveCycle() {
   const context = await browser.newContext({ viewport: { width: 1440, height: 1050 }, locale: "en-US" });
   context.on("page", (page) => page.on("pageerror", (error) => errors.push(error.message)));
@@ -507,7 +601,7 @@ async function verifyResponsiveCycle() {
     equal(await page.getByText("Select a step to see its duration.", { exact: true }).count(), 0);
     const todayNote = page.locator(".today-panel .study-card-note");
     await todayNote.locator('svg[data-icon="info"]').waitFor();
-    for (let sessions = 1; sessions <= 6; sessions++) {
+    for (let sessions = 1; sessions <= MAX_CYCLE_SESSIONS; sessions++) {
       await showStudyPage(page, "settings");
       await page.locator('input[name="longBreakInterval"]').fill(String(sessions));
       await page.getByRole("button", { name: "Save preferences", exact: true }).click();
@@ -577,11 +671,82 @@ async function verifyResponsiveCycle() {
             ok(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top, "Cycle hitboxes must not overlap");
           }
         }
-        if (sessions === 6 && (width === 320 || width === 1440)) {
+        ok(await page.getByTestId("cycle-map").evaluate((map, expectedArrows) => {
+          const faces = [...map.querySelectorAll<SVGRectElement>('mask rect[fill="black"]')];
+          const arrows = [...map.querySelectorAll<SVGPathElement>(".cycle-map-arrow")];
+          const track = map.querySelector<SVGPathElement>(".cycle-map-outline")!;
+          const inverse = track.getScreenCTM()!.inverse();
+          const trackLength = track.getTotalLength();
+          return arrows.length === expectedArrows && arrows.length === faces.length && arrows.every((arrow, index) => {
+            const animation = arrow.getAnimations()[0];
+            if (!animation?.effect) return false;
+            const previousTime = animation.currentTime;
+            const duration = Number(animation.effect.getComputedTiming().duration);
+            const delay = Number(animation.effect.getTiming().delay);
+            const style = getComputedStyle(arrow);
+            const start = parseFloat(style.getPropertyValue("--cycle-arrow-start"));
+            const end = parseFloat(style.getPropertyValue("--cycle-arrow-end"));
+            const stroke = parseFloat(style.strokeWidth);
+            const distance = trackLength * (end - start) / 100;
+            if (!(distance > 0) || Math.abs(duration / distance - 160) > 2) return false;
+            const seek = (progress: number) => { animation.currentTime = duration * (1 + progress) + delay; };
+            const exposedStroke = (face: SVGRectElement) => {
+              const radius = face.rx.baseVal.value;
+              const x = face.x.baseVal.value, y = face.y.baseVal.value;
+              const width = face.width.baseVal.value, height = face.height.baseVal.value;
+              const transform = inverse.multiply(arrow.getScreenCTM()!);
+              const length = arrow.getTotalLength();
+              const extent = Math.max(...[0, length / 2, length].map((offset) => {
+                const vertex = arrow.getPointAtLength(offset).matrixTransform(transform);
+                const dx = Math.abs(vertex.x - x - width / 2) - (width / 2 - radius);
+                const dy = Math.abs(vertex.y - y - height / 2) - (height / 2 - radius);
+                return Math.hypot(Math.max(0, dx), Math.max(0, dy));
+              }));
+              return extent + stroke / 2 - radius;
+            };
+            const nextFace = faces[(index + 1) % faces.length];
+            try {
+              seek(.0001);
+              const entry = exposedStroke(faces[index]);
+              seek(.9999);
+              const exit = exposedStroke(nextFace);
+              if (entry < 1.5 || entry > 2.5 || exit < 1.5 || exit > 2.5) return false;
+              return [.25, .5, .75].every((progress) => {
+                seek(progress);
+                const position = parseFloat(getComputedStyle(arrow).offsetDistance);
+                return Math.abs(position - (start + (end - start) * progress)) < .02 &&
+                  exposedStroke(faces[index]) > 0 && exposedStroke(nextFace) > 0;
+              });
+            } finally {
+              animation.currentTime = previousTime;
+            }
+          });
+        }, sessions * 2), `One arrow per gap moves at 6.25px/s through a visible handoff for ${sessions} sessions at ${width}px`);
+        if (sessions === MAX_CYCLE_SESSIONS && (width === 320 || width === 1440)) {
           await page.locator(".cycle-panel").screenshot({ path: `${output}/cycle-${width}-6-sessions.png`, animations: "disabled" });
         }
       }
     }
+    const cycleArrow = page.locator(".cycle-map-arrow").first();
+    equal(await page.locator(".cycle-map-arrow:visible").count(), 12, "Six sessions render one arrow per gap");
+    const arrowStart = await cycleArrow.evaluate((arrow) => {
+      const { x, y } = arrow.getBoundingClientRect();
+      return { x, y };
+    });
+    await page.waitForFunction(({ x, y }) => {
+      const arrow = document.querySelector(".cycle-map-arrow")!;
+      const bounds = arrow.getBoundingClientRect();
+      return Math.hypot(bounds.x - x, bounds.y - y) > 2;
+    }, arrowStart);
+    ok(await cycleArrow.evaluate((element) => {
+      const arrow = element as SVGPathElement;
+      const outline = arrow.ownerSVGElement!.querySelector<SVGPathElement>(".cycle-map-outline")!;
+      const progress = (parseFloat(getComputedStyle(arrow).offsetDistance) / 100 + 1) % 1;
+      const point = outline.getPointAtLength(progress * outline.getTotalLength());
+      const tip = new DOMPoint().matrixTransform(arrow.getCTM()!)
+        .matrixTransform(outline.getCTM()!.inverse());
+      return Math.hypot(tip.x - point.x, tip.y - point.y) < 2;
+    }), "The moving arrow stays on the cycle outline");
     const node = page.locator('.cycle-node[data-mode="shortBreak"]').first();
     const nodeBefore = await node.boundingBox();
     await node.hover();
@@ -664,6 +829,9 @@ async function verifyResponsiveCycle() {
     await page.getByRole("button", { name: "Switch to light theme", exact: true }).click();
     await ready(page);
     await page.emulateMedia({ reducedMotion: "reduce" });
+    equal(await cycleArrow.evaluate((arrow) => getComputedStyle(arrow).animationName), "none",
+      "Cycle arrows stay still with reduced motion");
+    equal(await page.locator(".cycle-map-arrow:visible").count(), 12, "Reduced motion shows the static arrows");
     const planningTab = page.locator("#tab-planning");
     await planningTab.hover();
     equal(await planningTab.locator(".icon-motion").evaluate((icon) => getComputedStyle(icon).transform), "none");
@@ -684,6 +852,8 @@ try {
   const initial = await snapshot();
   equal(initial.initialized, false, "Browser migration checks require a fresh production SQLite volume");
   equal(initial.preferences.language, "en", "The initial language must never be inferred from a browser locale");
+  equal(initial.preferences.creditSystem, "CFU");
+  equal(initial.preferences.gradeSystem, "outOf30");
 
   // Test data belongs only to this isolated CI installation. Seed the old storage format
   // to exercise the actual 1.x -> 2.0 migration, including completion during an absence.
@@ -721,6 +891,13 @@ try {
   equal(new URL(page.url()).hash, "#dashboard", "The welcome guide opens over the initially selected tab");
   equal(await page.evaluate((key) => localStorage.getItem(key), ONBOARDING_SEEN_KEY), null);
   const beforeOnboarding = await snapshot();
+  const idlePoll = await page.waitForResponse((response) =>
+    new URL(response.url()).pathname === "/api/state" && response.status() === 204);
+  equal(idlePoll.request().headers()[SYNC_REVISION_HEADER.toLowerCase()],
+    snapshotVersion(beforeOnboarding.instanceId, beforeOnboarding.revision));
+  ok(Number(await idlePoll.headerValue(SYNC_TIME_HEADER)) > 0, "An unchanged sync sends the server clock");
+  equal(await page.locator("#panel-activity > *, #panel-planning > *, #panel-settings > *").count(), 0,
+    "Unvisited tabs leave their content unmounted");
   await onboarding.getByRole("button", { name: "Plan my exams", exact: true }).click();
   await onboarding.waitFor({ state: "hidden" });
   const tour = page.getByRole("region", { name: "Dyntick tour", exact: true });
@@ -878,17 +1055,17 @@ try {
   equal(await page.getByTestId("dashboard-completed").textContent(), "0");
   equal(await page.getByTestId("dashboard-average").textContent(), "No grades to average yet");
   equal(await page.getByTestId("dashboard-weighted-average").textContent(), "No graded exams with credits yet");
-  equal(await graduationEstimate.count(), 0);
+  await graduationEstimate.getByText("Requires a grade out of 30 with credits", { exact: true }).waitFor();
   ok(await page.locator(".dashboard-page").evaluate((dashboard) => {
     const overview = dashboard.querySelector(":scope > .dashboard-overview");
     const trend = dashboard.querySelector(":scope > .grade-trend-card");
     const roadmap = dashboard.querySelector(":scope > .exam-roadmap");
     return overview && trend && roadmap && roadmap.getBoundingClientRect().top > overview.getBoundingClientRect().bottom &&
       trend.getBoundingClientRect().top > roadmap.getBoundingClientRect().bottom &&
-      overview.querySelectorAll(".dashboard-metrics > div").length === 3;
+      overview.querySelectorAll(".dashboard-metrics > div").length === 4;
   }), "The overview is followed by the exam roadmap and then the grade trend");
   const emptyTrendChart = page.locator(".grade-trend-chart");
-  const trendPlaceholder = emptyTrendChart.getByText("Add a completed exam with a date, credits, and a numeric grade.", { exact: true });
+  const trendPlaceholder = emptyTrendChart.getByText("Add a completed exam with a date, credits, and a grade in the selected system.", { exact: true });
   await trendPlaceholder.waitFor();
   equal(await emptyTrendChart.locator(".grade-trend-plot line").count(), 5);
   ok(await trendPlaceholder.evaluate((label) => {
@@ -901,7 +1078,10 @@ try {
   }), "The empty message is centered and has a distinct background");
   await page.getByRole("region", { name: "Exam roadmap", exact: true })
     .getByText("No exams with dates this month.", { exact: true }).waitFor();
+  await action({ type: "preferences", patch: { gradeSystem: "free" } });
+  await ready(page);
   await verifySlowExamDrops(page);
+  await verifyExamReorder(page);
   const liveActivity = (await snapshot()).activity;
   await showStudyPage(page, "activity");
   const activityOverview = page.getByRole("region", { name: "Study activity", exact: true }).locator(".activity-overview strong");
@@ -1214,6 +1394,7 @@ try {
   await releasePopup.waitFor({ state: "hidden" });
   await page.emulateMedia({ reducedMotion: null });
   await verifyFooterVersion(page);
+  await verifyBackgroundTabLoading();
   await verifyResponsiveCycle();
   await action({ type: "preferences", patch: { longBreakInterval: 4, focusMinutes: 25, shortBreakMinutes: 5, longBreakMinutes: 15, theme: "light" } });
   // Keep the mock for the footer assertion, then use live release data for the previews.
@@ -1357,6 +1538,7 @@ try {
   for (const [label, keys] of [["Scroll down", ["↓", "J"]], ["Scroll up", ["↑", "K"]]] as const) {
     deepEqual(await shortcuts.locator("dl > div").filter({ hasText: label }).locator("kbd").allTextContents(), keys);
   }
+  equal(await shortcuts.getByText("space", { exact: true }).evaluate((key) => getComputedStyle(key).textTransform), "uppercase");
   await page.locator("#main-content").evaluate((main) => main.focus({ preventScroll: true }));
   await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
   await page.keyboard.press("j");
@@ -1385,8 +1567,8 @@ try {
   equal(await page.evaluate(() => window.scrollY), 0);
   await page.emulateMedia({ reducedMotion: null });
   await waitForEntrance(page.locator("#panel-settings"));
-  await shortcuts.getByText("Start / pause the Clock", { exact: true }).waitFor();
-  await shortcuts.getByText("Reset the Clock", { exact: true }).waitFor();
+  await shortcuts.getByText("Start / pause the timer", { exact: true }).waitFor();
+  await shortcuts.getByText("Reset the timer", { exact: true }).waitFor();
   await shortcuts.locator('.study-card-note svg[data-icon="info"]').waitFor();
   ok(await page.getByTestId("settings-page").evaluate((settings) => {
     const card = settings.querySelector(".settings-surface");
@@ -1462,7 +1644,7 @@ try {
   equal((await snapshot()).preferences.theme, "light", "The appearance dropdown saves with the rest of Settings");
   await page.locator('input[name="focusMinutes"]').fill("29");
   await showStudyPage(page, "activity");
-  const historyNote = page.getByText("History is saved locally and shared across your devices.", { exact: true });
+  const historyNote = page.getByText("Study history is stored on your Dyntick server. Devices that open the same installation share this history.", { exact: true });
   await historyNote.locator('svg[data-icon="info"]').waitFor();
   await page.locator("#main-content").focus();
   await page.keyboard.press("r");
@@ -1477,11 +1659,11 @@ try {
   await showStudyPage(page, "pomodoro");
   await page.getByRole("tab", { name: "Pomodoro", exact: true }).focus();
   await page.keyboard.press("ArrowRight");
-  equal(await page.locator("#tab-activity").getAttribute("aria-selected"), "true");
+  await page.locator('#tab-activity[aria-selected="true"]').waitFor();
   equal(await page.locator("#panel-activity").getAttribute("data-enter"), "forward");
   equal(await page.locator("#panel-activity").evaluate((element) => getComputedStyle(element).animationName), "page-panel-enter");
   await page.keyboard.press("ArrowLeft");
-  equal(await page.locator("#tab-pomodoro").getAttribute("aria-selected"), "true");
+  await page.locator('#tab-pomodoro[aria-selected="true"]').waitFor();
   equal(await page.locator("#panel-pomodoro").getAttribute("data-enter"), "backward");
   equal(await page.locator("#panel-pomodoro").evaluate((element) => getComputedStyle(element).animationName), "page-panel-enter");
   await page.reload();
@@ -2163,8 +2345,10 @@ try {
   equal(Object.keys((await snapshot()).activity.entries).length, Object.keys(populated.activity.entries).length);
   ok(await second.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth));
   const mobileTracking = second.getByRole("region", { name: "Focus trends", exact: true });
-  await mobileTracking.locator(`[data-tracking-day="${expectedTracking.day}"]`).tap();
-  equal(await mobileTracking.locator(`[data-tracking-day="${expectedTracking.day}"]`).getAttribute("aria-pressed"), "true");
+  const mobileTrackingDay = mobileTracking.locator(`[data-tracking-day="${expectedTracking.day}"]`);
+  await mobileTrackingDay.tap();
+  equal(await mobileTrackingDay.getAttribute("aria-pressed"), "true");
+  await mobileTracking.locator(".time-tracking-selection").filter({ hasText: (await mobileTrackingDay.getAttribute("aria-label"))! }).waitFor();
   const mobileFocusDay = mobileTracking.locator(`[data-focus-day="${expectedTracking.day}"]`);
   await mobileFocusDay.tap();
   equal(await mobileFocusDay.getAttribute("aria-pressed"), "true");
@@ -2545,6 +2729,10 @@ try {
   equal(await mobileDateField.inputValue(), americanDate);
   await mobileEditor.getByRole("button", { name: "Open calendar", exact: true }).tap();
   const mobileCalendar = second.getByRole("dialog", { name: "Exam date", exact: true });
+  ok(await mobileCalendar.locator(".exam-calendar-days > button").evaluateAll((buttons) => buttons.every((button) => {
+    const { left, right, width, height } = button.getBoundingClientRect();
+    return left >= 0 && right <= document.documentElement.clientWidth && width >= 24 && height >= 44;
+  })), "All exam calendar days fit and have room to tap on the narrow phone");
   const yearField = mobileCalendar.getByRole("spinbutton", { name: "Year", exact: true });
   await yearField.fill(String(planningYear + 2));
   await chooseOption(second, "Month", "March", mobileCalendar);
@@ -2911,23 +3099,56 @@ try {
     const path = line.getAttribute("d");
     const goldenRatio = (1 + Math.sqrt(5)) / 2;
     const stroke = Math.max(1, plot.getBoundingClientRect().width / 30 / goldenRatio ** 5);
-    const dotSize = Math.max(5, stroke * goldenRatio ** 2);
+    const dotSize = 1.2 * Math.max(5, stroke * goldenRatio ** 2);
     const dotsMatch = [...plot.querySelectorAll(".grade-trend-point")].every((point) => {
+      const bounds = point.getBoundingClientRect();
       const marker = getComputedStyle(point, "::after");
-      const highlighted = point.matches(":hover, :focus-visible, [data-latest]");
-      const size = highlighted ? dotSize * goldenRatio : dotSize;
-      return Math.abs(parseFloat(marker.width) - size) < 0.02 &&
-        Math.abs(parseFloat(marker.height) - size) < 0.02;
+      const highlightScale = Number(marker.getPropertyValue("--grade-trend-highlight-scale"));
+      const expectedScale = point.hasAttribute("data-latest") ? goldenRatio : 1.18;
+      return bounds.width === 24 && bounds.height === 24 &&
+        Math.abs(highlightScale - expectedScale) < 0.0001 &&
+        Math.abs(parseFloat(marker.width) - dotSize) < 0.02 &&
+        Math.abs(parseFloat(marker.height) - dotSize) < 0.02;
     });
     return !!path && path.includes(" C ") && outline.getAttribute("d") === path &&
       fill.getAttribute("d") === `${path} V 100 H 0 Z` &&
       Math.abs(parseFloat(getComputedStyle(line).strokeWidth) - stroke) < 0.02 &&
       Math.abs(parseFloat(getComputedStyle(outline).strokeWidth) - stroke * goldenRatio) < 0.02 && dotsMatch;
-  }), "The grade trend curve and markers use golden proportions");
+  }), "Grade markers use the original proportions with a 20% size increase");
   await gradeTrend.locator(".grade-trend-chart + .study-card-note svg[data-icon=info]").waitFor();
   const latestGradePoint = gradeTrend.getByRole("img", { name: /Weighted average 26\/30$/ });
   const previousGradePoint = gradeTrend.getByRole("img", { name: /Weighted average 28\/30$/ });
+  await page.mouse.move(0, 0);
+  await previousGradePoint.evaluate((point) => {
+    point.addEventListener("transitionrun", (event) => {
+      if (event instanceof TransitionEvent && event.pseudoElement === "::after" && event.propertyName === "scale") {
+        const entering = point.matches(":hover");
+        const marker = getComputedStyle(point, "::after");
+        const ring = getComputedStyle(point, "::before");
+        const scaleDuration = parseFloat(marker.transitionDuration);
+        const scaleDelay = parseFloat(marker.transitionDelay);
+        const ringDuration = parseFloat(ring.transitionDuration);
+        const ringDelay = parseFloat(ring.transitionDelay);
+        const inOrder = ring.transitionProperty === "opacity" && ringDuration > 0 && (entering
+          ? scaleDelay === 0 && scaleDuration > 0 && ringDelay >= scaleDuration
+          : ringDelay === 0 && scaleDelay >= ringDuration);
+        point.setAttribute("data-ring-order", String(inOrder));
+        point.setAttribute("data-scale-transition", entering ? "enter" : "leave");
+      }
+      if (event instanceof TransitionEvent && event.pseudoElement === "::before" && event.propertyName === "opacity") {
+        point.setAttribute("data-ring-transition", point.matches(":hover") ? "enter" : "leave");
+      }
+    });
+  });
   await previousGradePoint.click();
+  await previousGradePoint.and(page.locator('[data-scale-transition="enter"]')).waitFor();
+  await previousGradePoint.and(page.locator('[data-ring-transition="enter"]')).waitFor();
+  equal(await previousGradePoint.getAttribute("data-ring-order"), "true", "The dot expands before its ring fades in");
+  ok(await previousGradePoint.evaluate(async (point) => {
+    await Promise.all(point.getAnimations({ subtree: true }).map((animation) => animation.finished));
+    return Math.abs(Number(getComputedStyle(point, "::after").scale) - 1.18) < 0.0001 &&
+      Number(getComputedStyle(point, "::before").opacity) === 1;
+  }), "The hovered grade dot settles at 118% of its resting size with a visible ring");
   equal(await latestGradePoint.getAttribute("tabindex"), "0", "Clicking a grade marker leaves the keyboard entry point on the latest grade");
   equal(await previousGradePoint.getAttribute("tabindex"), "-1");
   await page.evaluate((date) => {
@@ -2941,6 +3162,9 @@ try {
     document.addEventListener("transitionrun", watchExpansion);
   }, `${examDate.slice(0, 7)}-13`);
   await latestGradePoint.hover();
+  await previousGradePoint.and(page.locator('[data-scale-transition="leave"]')).waitFor();
+  await previousGradePoint.and(page.locator('[data-ring-transition="leave"]')).waitFor();
+  equal(await previousGradePoint.getAttribute("data-ring-order"), "true", "The ring fades before the dot shrinks");
   const gradeTrendTooltip = page.locator(".grade-trend-tooltip");
   await gradeTrendTooltip.and(page.locator("[data-expanding]")).waitFor();
   await gradeTrendTooltip.getByText("Undated graded exam", { exact: true }).waitFor();
@@ -3123,11 +3347,11 @@ try {
   await showStudyPage(second, "pomodoro");
   const syncBadge = page.getByTestId("sync-status").locator(".sync-badge");
   equal(await syncBadge.textContent(), "Synced");
-  equal(await syncBadge.locator("svg").getAttribute("data-icon"), "check");
+  equal(await syncBadge.locator("svg:first-child").getAttribute("data-icon"), "check");
   await page.route("**/api/**", route => route.abort("connectionfailed"));
   await page.locator('[data-testid="sync-status"][data-sync-state="offline"]').waitFor();
   equal(await syncBadge.textContent(), "Unsynced");
-  equal(await syncBadge.locator("svg").getAttribute("data-icon"), "close");
+  equal(await syncBadge.locator("svg:first-child").getAttribute("data-icon"), "close");
   equal(await page.locator(".primary-action").isDisabled(), true);
   equal(await page.locator(".reset-action").isDisabled(), true);
   await ready(second);
@@ -3159,6 +3383,7 @@ try {
     if (!holdOnePoll) { await route.continue(); return; }
     holdOnePoll = false;
     const oldResponse = await route.fetch();
+    equal(oldResponse.status(), 204, "The held poll carries no historical data");
     markPollHeld();
     await oldPollGate;
     await route.fulfill({ response: oldResponse });
@@ -3319,6 +3544,7 @@ try {
   await longDuration.fill("12");
   await focusDuration.fill("35");
   await chooseOption(page, "Appearance", "Light");
+  await chooseOption(page, "Grade system", "Free text");
   equal(await shortDuration.inputValue(), "7");
   equal(await longDuration.inputValue(), "12");
   const beforeRestore = await snapshot();
@@ -3335,6 +3561,7 @@ try {
   await page.getByRole("combobox", { name: "Appearance", exact: true }).filter({ hasText: /^Dark$/ }).waitFor();
   await page.getByRole("combobox", { name: "Date format", exact: true }).filter({ hasText: "European (dd/mm/yyyy)" }).waitFor();
   await page.getByRole("combobox", { name: "Hour format", exact: true }).filter({ hasText: "24-hour" }).waitFor();
+  await gradeSystemSetting.getByRole("combobox", { name: "Grade system", exact: true }).filter({ hasText: "Out of 30" }).waitFor();
   await page.getByRole("combobox", { name: "Default activity year", exact: true }).filter({ hasText: "Current year" }).waitFor();
   await planningSettings.getByRole("combobox", { name: "Default planning year", exact: true })
     .filter({ hasText: "Current academic year" }).waitFor();
@@ -3368,6 +3595,7 @@ try {
   equal(afterRestore.preferences.theme, "dark");
   equal(afterRestore.preferences.dateFormat, "dmy");
   equal(afterRestore.preferences.hourFormat, "24h");
+  equal(afterRestore.preferences.gradeSystem, "outOf30");
   equal(afterRestore.preferences.durationProportions, null);
   equal(afterRestore.preferences.activityYear, null);
   equal(afterRestore.preferences.planningYear, null);

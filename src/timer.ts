@@ -1,4 +1,4 @@
-import type { CreditSystem, DateFormat, GradeSystem } from "./planning.ts";
+import { defaultGradeSystem, type CreditSystem, type DateFormat, type GradeSystem } from "./planning.ts";
 
 export type Mode = "focus" | "shortBreak" | "longBreak";
 export type TimerStatus = "idle" | "running" | "paused" | "completed";
@@ -95,7 +95,7 @@ export const DEFAULT_PREFERENCES: Readonly<Preferences> = Object.freeze({
   theme: "dark",
   language: "en",
   creditSystem: "CFU",
-  gradeSystem: "free",
+  gradeSystem: defaultGradeSystem("CFU"),
   dateFormat: "dmy",
   hourFormat: "24h",
   activityYear: null,
@@ -262,4 +262,8 @@ export function updateDurations(state: TimerState, preferences: Preferences): Ti
 export function formatTime(milliseconds: number): string {
   const seconds = Math.max(0, Math.ceil(milliseconds / 1000));
   return `${Math.floor(seconds / 60).toString().padStart(2, "0")}:${(seconds % 60).toString().padStart(2, "0")}`;
+}
+
+export function msToNextCountdownSecond(remainingMs: number): number {
+  return remainingMs > 0 ? remainingMs % 1000 || 1000 : Infinity;
 }

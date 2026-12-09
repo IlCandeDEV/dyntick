@@ -3,12 +3,24 @@ import { deepEqual, equal, notEqual, ok } from "node:assert/strict";
 import {
   acceptsExamGradeInput, examGradeBadge, examGradeFromPosition, examGradeRange, EXAM_SESSIONS, examWorkload, examWorkloadLimits,
   adjacentExamMonth, DEFAULT_SESSION_MONTHS, examCalendarWeeks, examProgress, examRoadmap, examSessionForDate, examZonesForYear, formatGradeAverage,
-  GRADE_SYSTEMS, isExamDate, nextUpcomingExam, NO_GRADE_POSITION, parseExamGrade, planningAcademicYears, type Exam,
+  GRADE_SYSTEMS, isExamDate, nextUpcomingExam, NO_GRADE_POSITION, parseExamGrade, planningAcademicYears, reorderExams, type Exam,
 } from "../src/planning.ts";
-import { createSampleExams, sampleExamCount, sampleExamsForGradeSystem, type SampleExamSettings } from "../src/sampleExams.ts";
+import { applySampleExamAction, createSampleExams, sampleExamCount, sampleExamsForGradeSystem, type SampleExamSettings } from "../src/sampleExams.ts";
 
 const exam = (name: string, fields: Partial<Exam> = {}): Exam => ({
   id: name, name, academicYear: 2026, session: "winter", credits: 0, examDate: null, completed: false, grade: null, ...fields,
+});
+
+test("reordering moves only exams in the same section and academic year", () => {
+  const exams = [exam("A"), exam("summer", { session: "summer" }), exam("B"), exam("2025", { academicYear: 2025 }),
+    exam("C"), exam("completed", { completed: true })];
+  const moved = reorderExams(exams, "C", "A");
+  deepEqual(moved.map(({ id }) => id), ["C", "summer", "A", "2025", "B", "completed"]);
+  equal(reorderExams(moved, "C", "A"), moved);
+  for (const beforeId of ["C", "missing", "2025", "summer", "completed", null]) {
+    equal(reorderExams(exams, "C", beforeId), exams);
+  }
+  deepEqual(applySampleExamAction(moved, { type: "exam.reorder", id: "C", beforeId: null }), exams);
 });
 
 for (const gradeSystem of GRADE_SYSTEMS) {

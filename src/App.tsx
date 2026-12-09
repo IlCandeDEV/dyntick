@@ -1,18 +1,16 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { lazy, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import { Theme } from "@astryxdesign/core/theme";
 import { neutralTheme } from "@astryxdesign/theme-neutral/built";
 import { brandFaviconHref, BrandMark, Icon } from "./Icons.tsx";
 import { HoldActionButton } from "./HoldActionButton.tsx";
-import { SettingsPage, type PreferenceAction } from "./SettingsPage.tsx";
-import { PlanningPage } from "./PlanningPage.tsx";
+import type { PreferenceAction } from "./SettingsPage.tsx";
 import { DashboardPage } from "./DashboardPage.tsx";
 import { CycleMap } from "./CycleMap.tsx";
 import { SiteFooter } from "./SiteFooter.tsx";
 import { ACTIVITY_DEMO_HASH, pageFromHash, STREAK_CARD_ID, STUDY_PAGES, StudyPages, type PageDirection, type StudyPage } from "./StudyPages.tsx";
 import { usePomodoro } from "./usePomodoro.ts";
 import { messagesFor } from "./i18n.ts";
-import { ActivityHistory, weekFocusMinutes } from "./ActivityHistory.tsx";
 import { ActivityDemoPanel } from "./ActivityDemoPanel.tsx";
 import { OnboardingDialog, ONBOARDING_PAGES, type OnboardingPage } from "./OnboardingDialog.tsx";
 import { isSettingsTourStep, OnboardingGuide, ONBOARDING_CONTROLS, SETTINGS_TOUR_STEPS, type OnboardingStep } from "./OnboardingGuide.tsx";
@@ -20,11 +18,18 @@ import { GettingStarted } from "./GettingStarted.tsx";
 import { browserStorage, ONBOARDING_SEEN_KEY, readStorage } from "./storage.ts";
 import { readSampleActivitySettings, sampleActivityHistory, writeSampleActivitySettings, type SampleActivitySettings, type SamplePreset } from "./sampleActivity.ts";
 import { applySampleExamAction, createSampleExams, readSampleExams, sampleExamCount, sampleExamsForGradeSystem, writeSampleExams } from "./sampleExams.ts";
-import { activityCalendarYears, activityDays, localDayKey } from "./activity.ts";
+import { activityCalendarYears, activityDays, localDayKey, weekFocusMinutes } from "./activity.ts";
 import { academicYearAt, examMonthLabels, FIRST_ACADEMIC_YEAR, planningAcademicYears, type ExamAction } from "./planning.ts";
 import { formatTime, MODES, nextMode, remainingAt, type TimerState } from "./timer.ts";
 import { createKeyboardScroll, isPageScrollKey } from "./keyboardScroll.ts";
 import { motion, REDUCED_MOTION_QUERY } from "./motion.ts";
+
+const loadActivity = () => import("./ActivityHistory.tsx").then(({ ActivityHistory }) => ({ default: ActivityHistory }));
+const loadPlanning = () => import("./PlanningPage.tsx").then(({ PlanningPage }) => ({ default: PlanningPage }));
+const loadSettings = () => import("./SettingsPage.tsx").then(({ SettingsPage }) => ({ default: SettingsPage }));
+const ActivityHistory = lazy(loadActivity);
+const PlanningPage = lazy(loadPlanning);
+const SettingsPage = lazy(loadSettings);
 
 function useSystemDark() {
   const [dark, setDark] = useState(() => matchMedia("(prefers-color-scheme: dark)").matches);
@@ -75,32 +80,37 @@ function TimerFace({ timer, getNow, active, time }: {
 
     const reducedMotion = matchMedia(REDUCED_MOTION_QUERY);
     let frame = 0;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
     let deadline = 0;
-    let lastDraw = 0;
+    const stop = () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timeout);
+    };
     const tick = () => {
-      const timestamp = performance.now();
-      const remaining = deadline - timestamp;
-      if (!reducedMotion.matches || timestamp - lastDraw >= motion.reducedDialFrameInterval || remaining <= 0) {
-        draw(remaining);
-        lastDraw = timestamp;
-      }
-      if (remaining > 0) frame = requestAnimationFrame(tick);
+      const remaining = deadline - performance.now();
+      draw(remaining);
+      if (remaining <= 0) return;
+      if (reducedMotion.matches) timeout = setTimeout(tick, Math.min(remaining, motion.reducedDialFrameInterval));
+      else frame = requestAnimationFrame(tick);
     };
     const sync = () => {
-      cancelAnimationFrame(frame);
+      stop();
       if (document.hidden) return;
       // Anchor this run to the server deadline without retargeting it on each poll.
-      lastDraw = performance.now();
-      const remaining = endAt - getNow();
-      deadline = lastDraw + remaining;
-      draw(remaining);
-      if (remaining > 0) frame = requestAnimationFrame(tick);
+      deadline = performance.now() + endAt - getNow();
+      tick();
+    };
+    const adjustMotion = () => {
+      stop();
+      if (!document.hidden) tick();
     };
     sync();
     document.addEventListener("visibilitychange", sync);
+    reducedMotion.addEventListener("change", adjustMotion);
     return () => {
-      cancelAnimationFrame(frame);
+      stop();
       document.removeEventListener("visibilitychange", sync);
+      reducedMotion.removeEventListener("change", adjustMotion);
     };
   }, [active, durationMs, endAt, getNow, remainingMs]);
 
@@ -272,18 +282,18 @@ export function App() {
     : syncState === "saving" ? copy.syncSaving : syncState === "conflict" ? copy.syncConflict : "";
 
   const navigateTo = useCallback((page: StudyPage, activityDemo = false) => {
-    setNavigation((current) => {
+    startTransition(() => setNavigation((current) => {
       if (current.page === page) return current.activityDemo === activityDemo ? current : { page, direction: null, activityDemo };
       const forward = STUDY_PAGES.indexOf(page) > STUDY_PAGES.indexOf(current.page);
       return { page, direction: forward ? "forward" : "backward", activityDemo };
-    });
+    }));
   }, []);
 
   const selectPage = useCallback((page: StudyPage) => {
-    if (page === activePage && !activityDemo) return;
+    if (page === pageFromHash() && location.hash !== ACTIVITY_DEMO_HASH) return;
     history.pushState(null, "", `#${page}`);
     navigateTo(page);
-  }, [activePage, activityDemo, navigateTo]);
+  }, [navigateTo]);
 
   const saveOnboarding = (status: "started" | "seen") => {
     setOnboarding(status);
@@ -425,23 +435,33 @@ export function App() {
   }, [navigateTo]);
 
   useLayoutEffect(() => {
-    if (activityDemo) {
-      document.getElementById("activity-demo-title")?.focus({ preventScroll: true });
-      window.scrollTo({ top: 0, behavior: "instant" });
-      return;
+    if (!activityDemo) return;
+    document.getElementById("activity-demo-title")?.focus({ preventScroll: true });
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }, [activityDemo]);
+
+  useEffect(() => {
+    const preload = () => {
+      // The per-page error boundary reports a failed import when that tab is opened.
+      void Promise.allSettled([loadActivity(), loadPlanning(), loadSettings()]);
+    };
+    if (typeof requestIdleCallback === "function") {
+      const task = requestIdleCallback(preload, { timeout: 2_000 });
+      return () => cancelIdleCallback(task);
     }
-    if (activePage !== "activity" || location.hash !== `#${STREAK_CARD_ID}`) return;
-    const card = document.getElementById(STREAK_CARD_ID);
-    card?.focus({ preventScroll: true });
-    card?.scrollIntoView({ block: "start" });
-  }, [activePage, activityDemo]);
+    const task = window.setTimeout(preload, 250);
+    return () => window.clearTimeout(task);
+  }, []);
 
   useEffect(() => {
     document.documentElement.lang = preferences.language;
     document.querySelector('meta[name="description"]')?.setAttribute("content", copy.description);
+  }, [copy.description, preferences.language]);
+
+  useEffect(() => {
     const pageTitle = activityDemo ? copy.activityDemo.title : activePage === "pomodoro" ? copy.modeLabels[timer.mode] : tabs[activePage].label;
     document.title = `${isRunning || timer.status === "paused" || completed ? `${time} · ` : ""}${pageTitle} · Dyntick`;
-  }, [time, timer.mode, timer.status, isRunning, completed, copy, preferences.language, activePage, activityDemo]);
+  }, [time, timer.mode, timer.status, isRunning, completed, copy, activePage, activityDemo]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -527,13 +547,18 @@ export function App() {
               <h1>{copy.heading}</h1>
               <p className="heading-date">{date}</p>
               <p className="welcome-subtitle">{copy.subheading}</p>
-              <div className="sync-status" data-testid="sync-status" data-sync-state={syncState} role="status" aria-atomic="true">
-                <span className="sync-badge">
+              <details className="sync-status" data-testid="sync-status" data-sync-state={syncState}>
+                <summary className="sync-badge">
                   <Icon name={synced ? "check" : syncFailed ? "close" : "repeat"} width="15" height="15" />
                   {synced ? copy.syncSynced : copy.syncUnsynced}
-                </span>
-                {syncMessage && <span className="sr-only">{syncMessage}</span>}
-              </div>
+                  <Icon name="info" width="13" height="13" />
+                </summary>
+                <div className="sync-details">
+                  <p>{synced ? copy.syncUpToDate : syncMessage}</p>
+                  <p>{copy.syncStorage}</p>
+                </div>
+              </details>
+              <span className="sr-only" role="status" aria-atomic="true">{synced ? copy.syncSynced : syncMessage}</span>
               {syncFailed && <div className="sync-alert">
                 <p aria-hidden="true">{syncMessage}</p>
                 {syncState === "offline" && <button type="button" onClick={() => { void pomodoro.retry(); }} disabled={pomodoro.busy}>
@@ -546,7 +571,7 @@ export function App() {
               <p className="activity-demo-notice" role="status">{copy.activityDemo.active}</p>}
             {sampleExamsEnabled && (visiblePage === "dashboard" || visiblePage === "planning") &&
               <p className="activity-demo-notice" role="status">{copy.activityDemo.examsActive}</p>}
-            <StudyPages active={visiblePage} direction={direction} pages={{
+            <StudyPages active={visiblePage} direction={direction} messages={copy} pages={{
               dashboard: <DashboardPage key={sampleExamsEnabled ? "sample" : "live"} exams={visibleExams} active={visiblePage === "dashboard"}
                 showGraduationBase={preferences.gradeSystem === "outOf30"}
                 creditSystem={examCreditSystem} gradeSystem={examGradeSystem} dateFormat={preferences.dateFormat} sessionMonths={pomodoro.sessionMonths}
@@ -621,7 +646,7 @@ export function App() {
                 preferredYear={sampleExamsEnabled ? null : preferences.planningYear} yearChoices={visiblePlanningYears}
                 disabled={examDisabled} saving={examSaving} status={sampleExamsEnabled || syncState === "saving" ? "" : syncMessage}
                 copy={copy} onChange={changeExam} />,
-              settings: <SettingsPage preferences={preferences} active={activePage === "settings"} disabled={controlsDisabled}
+              settings: <SettingsPage preferences={preferences} active={visiblePage === "settings"} disabled={controlsDisabled}
                 activityYears={activityYears} planningYears={planningYears} sessionMonths={pomodoro.sessionMonths} monthLabels={monthLabels}
                 status={syncMessage} onSessionMonthsChange={pomodoro.changePlanning} onSave={savePreferences}
                 onPreviewSound={pomodoro.previewSound} onPreferenceAction={acknowledgePreferenceAction} />,

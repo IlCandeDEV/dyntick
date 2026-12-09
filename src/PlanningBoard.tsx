@@ -2,7 +2,7 @@ import { Component, createRef, type ReactNode } from "react";
 import { motion, REDUCED_MOTION_QUERY } from "./motion.ts";
 import { examDestination, type Exam } from "./planning.ts";
 
-type Props = { active: boolean; year: number; exams: readonly Exam[]; children: ReactNode };
+type Props = { active: boolean; year: number; exams: readonly Exam[]; landingExamId?: string; children: ReactNode };
 type Positions = Map<HTMLElement, { x: number; y: number }>;
 
 export class PlanningBoard extends Component<Props, Record<string, never>, Positions | null> {
@@ -31,11 +31,10 @@ export class PlanningBoard extends Component<Props, Record<string, never>, Posit
     const { active, year, exams } = this.props;
     if (!active || !previous.active || year !== previous.year || exams === previous.exams ||
       matchMedia(REDUCED_MOTION_QUERY).matches) return null;
-    const previousZones = new Map(previous.exams.filter((exam) => exam.academicYear === year)
-      .map((exam) => [exam.id, examDestination(exam)]));
-    const moved = exams.some((exam) => exam.academicYear === year &&
-      previousZones.has(exam.id) && previousZones.get(exam.id) !== examDestination(exam));
-    // Measure the visible positions before the cards change zones.
+    const before = previous.exams.filter((exam) => exam.academicYear === year);
+    const after = exams.filter((exam) => exam.academicYear === year);
+    const moved = after.length !== before.length || after.some((exam, index) =>
+      exam.id !== before[index].id || examDestination(exam) !== examDestination(before[index]));
     return moved ? this.positions() : null;
   }
 
@@ -48,6 +47,7 @@ export class PlanningBoard extends Component<Props, Record<string, never>, Posit
     this.stopMovements();
     const last = this.positions();
     for (const [tile, end] of last) {
+      if (tile.dataset.examId === this.props.landingExamId) continue;
       // Cards that stayed in their list keep their DOM node across the move.
       const start = first.get(tile);
       if (!start) continue;

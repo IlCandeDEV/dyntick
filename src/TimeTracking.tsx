@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type CSSProperties, type PointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { focusAveragePath, monthlyFocus, monthlyFocusTimeline, type ActivityDay, type StudyActivity, type StudyTimeRange } from "./activity.ts";
 import { interpolateFocusChart, type FocusChartValues } from "./chart.ts";
 import { ChartPointerTooltip, type ChartPointer } from "./ChartPointerTooltip.tsx";
@@ -38,6 +38,8 @@ export function TimeTracking({ active, days, activity, today, year, hourFormat, 
   const { plotRef, strokeStyle } = useTrendStroke(daysInMonth, 6);
   const [selection, setSelection] = useState<{ month: string; day: number } | null>(null);
   const [hoverState, setHover] = useState<ChartHover | null>(null);
+  const hoverFrame = useRef(0);
+  const queuedHover = useRef<ChartHover | null>(null);
   const hover = active && hoverState?.month === monthKey ? hoverState : null;
   const hoveredDay = hover?.day ?? null;
   const selected = selection?.month === monthKey ? Math.min(selection.day, minutes.length) : minutes.length;
@@ -68,21 +70,38 @@ export function TimeTracking({ active, days, activity, today, year, hourFormat, 
   const hoverMinutes = hover?.chart === "daily" ? minutes[hover.day - 1] : undefined;
   const hoverBlock = hover?.block;
   const blockDetails = hoverBlock ?? hover?.exitingBlock;
-  const clearHover = useCallback(() => setHover(null), []);
+  const cancelHoverFrame = useCallback(() => {
+    cancelAnimationFrame(hoverFrame.current);
+    hoverFrame.current = 0;
+    queuedHover.current = null;
+  }, []);
+  const clearHover = useCallback(() => {
+    cancelHoverFrame();
+    setHover(null);
+  }, [cancelHoverFrame]);
 
+  useEffect(() => cancelHoverFrame, [cancelHoverFrame, monthKey]);
   useEffect(() => {
     if (!active) clearHover();
   }, [active, clearHover]);
 
   const showHover = useCallback((chart: ChartHover["chart"], day: number, event: PointerEvent<HTMLButtonElement>, block?: FocusBlockDetails) => {
-    if (event.pointerType === "mouse") {
-      const { clientX: x, clientY: y, currentTarget: anchor } = event;
+    if (event.pointerType !== "mouse") return;
+    const { clientX: x, clientY: y, currentTarget: anchor } = event;
+    queuedHover.current = { month: monthKey, chart, day, block, x, y, anchor };
+    if (hoverFrame.current) return;
+    hoverFrame.current = requestAnimationFrame(() => {
+      hoverFrame.current = 0;
+      const next = queuedHover.current;
+      queuedHover.current = null;
+      if (!next) return;
       setHover((previous) => ({
-        month: monthKey, chart, day, block, x, y, anchor,
-        exitingBlock: !block && chart === "hours" && previous?.chart === chart && previous.month === monthKey && previous.day === day
+        ...next,
+        exitingBlock: !next.block && next.chart === "hours" && previous?.chart === next.chart &&
+          previous.month === next.month && previous.day === next.day
           ? previous.block ?? previous.exitingBlock : undefined,
       }));
-    }
+    });
   }, [monthKey]);
   const showHoursHover = useCallback((day: number, event: PointerEvent<HTMLButtonElement>, block?: FocusBlockDetails) =>
     showHover("hours", day, event, block), [showHover]);
@@ -151,6 +170,9 @@ export function TimeTracking({ active, days, activity, today, year, hourFormat, 
         </div>
         {record === 0 && frame.record === 0 && <p className="chart-empty"><span>{chartCopy.noHours}</span></p>}
       </div>
+      {selected > 0 && record > 0 && <p className="time-tracking-selection">
+        {chartCopy.dayLabel(dayFormat.format(dateAt(selected)), numberFormat.format(minutes[selected - 1]))}
+      </p>}
       <ul className="time-tracking-legend" role="list">
         <li><i className="time-tracking-key-bars" aria-hidden="true" />{chartCopy.daily}</li>
         <li><i className="time-tracking-key-average" aria-hidden="true" />{chartCopy.average} <strong>{selected > 0 ? `${numberFormat.format(averages[selected - 1])} min` : "—"}</strong></li>

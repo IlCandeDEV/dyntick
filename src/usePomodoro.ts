@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { TimerAudio } from "./audio.ts";
 import { notifyTimerCompletion } from "./notifications.ts";
-import { ACTIVITY_KEY, emptyActivity, parseActivity, type RecordedBreak } from "./activity.ts";
+import { ACTIVITY_KEY, emptyActivity, localDayKey, parseActivity, type RecordedBreak } from "./activity.ts";
 import {
   browserStorage,
   parsePreferences,
@@ -10,9 +10,9 @@ import {
   readStorage,
   TIMER_KEY,
 } from "./storage.ts";
-import { createTimer, DEFAULT_PREFERENCES, sameTimerDurations, type Mode, type Preferences } from "./timer.ts";
+import { createTimer, DEFAULT_PREFERENCES, msToNextCountdownSecond, remainingAt, sameTimerDurations, type Mode, type Preferences } from "./timer.ts";
 import { DEFAULT_SESSION_MONTHS, type Exam, type PlanningAction, type SessionMonths } from "./planning.ts";
-import { newClientId, type Action, type Snapshot } from "./protocol.ts";
+import { newClientId, snapshotVersion, SYNC_REVISION_HEADER, SYNC_TIME_HEADER, type Action, type Snapshot } from "./protocol.ts";
 
 type Connection = "loading" | "online" | "offline";
 type PendingRequest = { path: string; body: Record<string, unknown> };
@@ -20,12 +20,13 @@ type PendingRequest = { path: string; body: Record<string, unknown> };
 const NO_EXAMS: readonly Exam[] = [];
 const NO_CYCLE_BREAKS: readonly RecordedBreak[] = [];
 
-async function request(path: string, body?: Record<string, unknown>) {
+async function request(path: string, body?: Record<string, unknown>, knownVersion?: string) {
   return fetch(path, {
     method: body ? "POST" : "GET",
     cache: "no-store",
     credentials: "same-origin",
-    headers: body ? { "Content-Type": "application/json", "X-Dyntick-Request": "1" } : undefined,
+    headers: body ? { "Content-Type": "application/json", "X-Dyntick-Request": "1" }
+      : knownVersion ? { [SYNC_REVISION_HEADER]: knownVersion } : undefined,
     body: body ? JSON.stringify(body) : undefined,
     signal: AbortSignal.timeout(10_000),
   });
@@ -46,13 +47,20 @@ export function usePomodoro() {
   const mounted = useRef(true);
   const clockOffset = useRef(0);
   const [now, setNow] = useState(Date.now);
+  const updateClockDisplay = useRef<(() => void) | null>(null);
   const audio = useRef<TimerAudio | null>(null);
   const notifiedCompletion = useRef<number | null>(null);
   const [initialTimer] = useState(() => createTimer(DEFAULT_PREFERENCES));
   const [initialActivity] = useState(emptyActivity);
+  const preferences = snapshot?.preferences ?? DEFAULT_PREFERENCES;
+  const timer = snapshot?.timer ?? initialTimer;
 
   const audioInstance = useCallback(() => audio.current ??= new TimerAudio(), []);
   const getNow = useCallback(() => Date.now() + clockOffset.current, []);
+  const syncClock = useCallback((serverNow: number) => {
+    clockOffset.current = serverNow - Date.now();
+    updateClockDisplay.current?.();
+  }, []);
 
   const accept = useCallback((incoming: Snapshot) => {
     if (!mounted.current) return;
@@ -62,8 +70,7 @@ export function usePomodoro() {
       readyRef.current = false;
       setReady(false);
     }
-    clockOffset.current = incoming.serverNow - Date.now();
-    setNow(incoming.serverNow);
+    syncClock(incoming.serverNow);
     // At the same revision, only the server clock changes.
     if (current?.instanceId === incoming.instanceId && current.revision === incoming.revision) return;
     if (notifiedCompletion.current === null || current?.instanceId !== incoming.instanceId) {
@@ -75,7 +82,7 @@ export function usePomodoro() {
     }
     snapshotRef.current = incoming;
     setSnapshot(incoming);
-  }, []);
+  }, [syncClock]);
 
   const sendPending = useCallback(async (): Promise<boolean> => {
     const operation = pending.current;
@@ -111,17 +118,28 @@ export function usePomodoro() {
   const refresh = useCallback(async () => {
     if (refreshInFlight.current || mutationInFlight.current) return;
     refreshInFlight.current = true;
+    let previous = snapshotRef.current;
+    const pollIsCurrent = () => mounted.current && !pending.current && !mutationInFlight.current && snapshotRef.current === previous;
     try {
       if (pending.current) {
         if (!await sendPending()) return;
       }
-      const response = await request("/api/state");
+      previous = snapshotRef.current;
+      const version = readyRef.current && previous ? snapshotVersion(previous.instanceId, previous.revision) : undefined;
+      const response = await request("/api/state", undefined, version);
       if (!response.ok) throw new Error(`State request failed (${response.status})`);
-      const current = await response.json() as Snapshot;
+      const current = response.status === 204 ? null : await response.json() as Snapshot;
       // A GET that began before a command must not clear a later saving/offline state.
       // The pending request is reconciled by its own idempotent response or replay.
-      if (pending.current || mutationInFlight.current) return;
-      const previous = snapshotRef.current;
+      if (!pollIsCurrent()) return;
+      if (current === null) {
+        const time = response.headers.get(SYNC_TIME_HEADER);
+        const serverNow = Number(time);
+        if (!version || !time || !Number.isSafeInteger(serverNow) || serverNow < 0) throw new Error("Invalid state clock");
+        syncClock(serverNow);
+        setConnection("online");
+        return;
+      }
       if (previous && previous.instanceId !== current.instanceId) {
         readyRef.current = false;
         if (mounted.current) { setReady(false); setConflict(false); }
@@ -160,11 +178,11 @@ export function usePomodoro() {
         setConnection("online");
       }
     } catch {
-      if (mounted.current) setConnection("offline");
+      if (pollIsCurrent()) setConnection("offline");
     } finally {
       refreshInFlight.current = false;
     }
-  }, [accept, sendPending]);
+  }, [accept, sendPending, syncClock]);
 
   useEffect(() => {
     mounted.current = true;
@@ -183,10 +201,39 @@ export function usePomodoro() {
     };
   }, [refresh]);
 
-  useEffect(() => {
-    const interval = globalThis.setInterval(() => setNow(getNow()), 250);
-    return () => globalThis.clearInterval(interval);
-  }, [getNow]);
+  useLayoutEffect(() => {
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    let shownDay: string | undefined;
+    let shownSeconds: number | undefined;
+    const update = () => {
+      clearTimeout(timeout);
+      const current = getNow();
+      const remaining = remainingAt(timer, current);
+      const seconds = Math.ceil(remaining / 1000);
+      const date = new Date(current);
+      const today = localDayKey(date);
+      if (today !== shownDay || seconds !== shownSeconds) {
+        shownDay = today;
+        shownSeconds = seconds;
+        setNow(current);
+      }
+
+      // Callbacks only wake the display. The authoritative deadline determines the next value.
+      const nextSecond = timer.status === "running" ? msToNextCountdownSecond(remaining) : Infinity;
+      const nextDay = date.setHours(24, 0, 0, 0) - current;
+      timeout = setTimeout(update, Math.max(1, Math.min(nextSecond, nextDay)));
+    };
+    updateClockDisplay.current = update;
+    update();
+    document.addEventListener("visibilitychange", update);
+    globalThis.addEventListener("pageshow", update);
+    return () => {
+      clearTimeout(timeout);
+      updateClockDisplay.current = null;
+      document.removeEventListener("visibilitychange", update);
+      globalThis.removeEventListener("pageshow", update);
+    };
+  }, [getNow, timer]);
 
   useEffect(() => () => {
     audio.current?.dispose();
@@ -204,9 +251,6 @@ export function usePomodoro() {
     setConflict(false);
     return sendPending();
   }, [connection, sendPending, snapshot]);
-
-  const preferences = snapshot?.preferences ?? DEFAULT_PREFERENCES;
-  const timer = snapshot?.timer ?? initialTimer;
 
   const savePreferences = useCallback(async (next: Preferences, sessionMonths?: Readonly<SessionMonths>) => {
     const current = snapshotRef.current;

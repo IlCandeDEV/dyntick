@@ -41,6 +41,10 @@ export function isGradeSystem(value: unknown): value is GradeSystem {
   return GRADE_SYSTEMS.some((system) => system === value);
 }
 
+export function defaultGradeSystem(creditSystem: CreditSystem): GradeSystem {
+  return creditSystem === "CFU" ? "outOf30" : "free";
+}
+
 export function isPointGradeSystem(system: GradeSystem): system is PointGradeSystem {
   return system === "outOf30" || system === "outOf15";
 }
@@ -225,8 +229,30 @@ export function examProgress(exams: readonly Exam[], trendSystem: GradeSystem = 
 export type ExamZone = ExamSession | "unscheduled" | "completed";
 export type ExamZones = Record<ExamZone, { exams: Exam[]; credits: number }>;
 
-export function examDestination(exam: Exam): ExamZone {
+export function examDestination(exam: Pick<Exam, "completed" | "session">): ExamZone {
   return exam.completed ? "completed" : exam.session ?? "unscheduled";
+}
+
+export function reorderExams<T extends Pick<Exam, "id" | "academicYear" | "session" | "completed">>(
+  exams: readonly T[], id: string, beforeId: string | null,
+): readonly T[] {
+  const exam = exams.find((item) => item.id === id);
+  if (!exam || id === beforeId) return exams;
+  const zone = examDestination(exam);
+  const slots: number[] = [];
+  exams.forEach((item, index) => {
+    if (item.academicYear === exam.academicYear && examDestination(item) === zone) slots.push(index);
+  });
+  const from = slots.findIndex((slot) => exams[slot].id === id);
+  const anchor = beforeId === null ? slots.length : slots.findIndex((slot) => exams[slot].id === beforeId);
+  const to = anchor - Number(from < anchor);
+  if (anchor < 0 || from === to) return exams;
+
+  const reordered = exams.slice();
+  const step = Math.sign(to - from);
+  for (let index = from; index !== to; index += step) reordered[slots[index]] = exams[slots[index + step]];
+  reordered[slots[to]] = exam;
+  return reordered;
 }
 
 export function examZonesForYear(exams: readonly Exam[], year: number): ExamZones {
@@ -269,6 +295,7 @@ export type ExamPatch = Partial<Pick<Exam, "name" | "session" | "credits" | "exa
 export type ExamAction =
   | { type: "exam.create"; exam: Pick<Exam, "id" | "academicYear" | "name" | "session"> & ExamPatch }
   | { type: "exam.update"; id: string; patch: ExamPatch }
+  | { type: "exam.reorder"; id: string; beforeId: string | null }
   | { type: "exam.delete"; id: string };
 
 export type SessionMonthsAction = { type: "session.months"; session: ExamSession; months: readonly ExamMonth[] };

@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ACTIVITY_MINUTE_LEVELS, activityLevel, calendarMonths, currentStudyStreak, localDayKey, longestStudyStreak, type ActivityDay, type RecordedBreak, type StudyActivity } from "./activity.ts";
 import type { Messages } from "./i18n.ts";
 import { Icon } from "./Icons.tsx";
@@ -6,19 +6,13 @@ import type { DateFormat } from "./planning.ts";
 import { SelectMenu } from "./SelectMenu.tsx";
 import { StreakCard } from "./StreakCard.tsx";
 import { StudyStats } from "./StudyStats.tsx";
+import { STREAK_CARD_ID } from "./StudyPages.tsx";
 import { TimeTracking } from "./TimeTracking.tsx";
-import { FIRST_ACTIVITY_YEAR, isActivityYear, type HourFormat } from "./timer.ts";
+import { FIRST_ACTIVITY_YEAR, isActivityYear, type FocusCompletion, type HourFormat } from "./timer.ts";
 import { useAnimatedNumbers } from "./useAnimatedValue.ts";
 
-export function weekFocusMinutes(days: Record<string, ActivityDay>, today: string): number {
-  const monday = new Date(`${today}T12:00:00`);
-  monday.setDate(monday.getDate() - (monday.getDay() + 6) % 7);
-  let total = 0;
-  for (let index = 0; index < 7; index++) {
-    total += days[localDayKey(monday)]?.minutes ?? 0;
-    monday.setDate(monday.getDate() + 1);
-  }
-  return total;
+function calendarDay(target: EventTarget): string | undefined {
+  return target instanceof Element ? target.closest<HTMLElement>("button[data-day]")?.dataset.day : undefined;
 }
 
 function DaySummary({ date, minutes, sessions, shortBreaks, longBreaks, active, copy }: {
@@ -87,7 +81,6 @@ export function ActivityHistory({ active, activity, days, today, preferredYear, 
   const [selected, setSelected] = useState(openingDay);
   const previousToday = useRef(today);
   const previousPreference = useRef(preferredYear);
-  const calendar = useRef<HTMLDivElement>(null);
   const months = useMemo(() => calendarMonths(year), [year]);
   const streak = useMemo(() => currentStudyStreak(days, today), [days, today]);
   const longestStreak = useMemo(() => longestStudyStreak(days, today), [days, today]);
@@ -98,12 +91,29 @@ export function ActivityHistory({ active, activity, days, today, preferredYear, 
     ...yearChoices,
   ])).sort((a, b) => b - a), [yearChoices, currentYear, year]);
   const futureYear = year > currentYear;
-  const yearDays = Object.entries(days).filter(([key]) => key.startsWith(`${year}-`) && key <= today);
-  const sessions = yearDays.reduce((count, [, day]) => count + day.sessions, 0);
+  const { sessions, studiedDays } = useMemo(() => {
+    let sessions = 0, studiedDays = 0;
+    for (const [key, day] of Object.entries(days)) {
+      if (!key.startsWith(`${year}-`) || key > today) continue;
+      studiedDays++;
+      sessions += day.sessions;
+    }
+    return { sessions, studiedDays };
+  }, [days, year, today]);
   const selectedDate = new Date(`${selected}T12:00:00`);
   const day = days[selected] ?? { sessions: 0, minutes: 0 };
-  const records = Object.values(activity.entries).filter((entry) => localDayKey(new Date(entry.completedAt)) === selected)
-    .sort((a, b) => a.completedAt - b.completedAt);
+  const recordsByDay = useMemo(() => {
+    const records = new Map<string, FocusCompletion[]>();
+    for (const entry of Object.values(activity.entries)) {
+      const key = localDayKey(new Date(entry.completedAt));
+      const day = records.get(key);
+      if (day) day.push(entry);
+      else records.set(key, [entry]);
+    }
+    return records;
+  }, [activity]);
+  const focusDurations = useMemo(() => (recordsByDay.get(selected) ?? []).slice()
+    .sort((a, b) => a.completedAt - b.completedAt).map(({ minutes }) => minutes), [recordsByDay, selected]);
   const breaks = useMemo(() => {
     const groups: Record<"shortBreak" | "longBreak" | "unclassified", number[]> = { shortBreak: [], longBreak: [], unclassified: [] };
     const selectedBreaks = cycleBreaks.filter(({ endAt }) => localDayKey(new Date(endAt)) === selected)
@@ -117,6 +127,22 @@ export function ActivityHistory({ active, activity, days, today, preferredYear, 
     fullDateFormat: new Intl.DateTimeFormat(copy.locale, { weekday: "long", day: "numeric", month: "long", year: "numeric" }),
     monthFormat: new Intl.DateTimeFormat(copy.locale, { month: "short" }),
   }), [copy.locale]);
+  const heatmap = useMemo(() => months.map(({ first, startRow, dates }) => ({
+    month: first.getMonth(), label: monthFormat.format(first), startRow,
+    cells: dates.map((date) => {
+      const key = localDayKey(date);
+      if (key > today) return { key };
+      const { minutes, sessions } = days[key] ?? { sessions: 0, minutes: 0 };
+      return { key, sessions, level: activityLevel(minutes), label: copy.activityDay(fullDateFormat.format(date), sessions, minutes) };
+    }),
+  })), [months, monthFormat, today, days, copy, fullDateFormat]);
+
+  useLayoutEffect(() => {
+    if (!active || location.hash !== `#${STREAK_CARD_ID}`) return;
+    const card = document.getElementById(STREAK_CARD_ID);
+    card?.focus({ preventScroll: true });
+    card?.scrollIntoView({ block: "start" });
+  }, [active]);
 
   useEffect(() => {
     // Apply a saved default on change. Otherwise, follow midnight only when viewing today.
@@ -146,44 +172,45 @@ export function ActivityHistory({ active, activity, days, today, preferredYear, 
       </header>
       <div className="activity-overview"><strong>{copy.activitySummary(sessions)}</strong><span>{year}</span></div>
       {!futureYear && <p className="sr-only" id="activity-navigation">{copy.activityNavigation}</p>}
-      <div ref={calendar} className="calendar-layout" data-testid="activity-calendar" role="group" aria-label={copy.activityTitle}
-        aria-describedby={futureYear ? undefined : "activity-navigation"}>
+      <div className="calendar-layout" data-testid="activity-calendar" role="group" aria-label={copy.activityTitle}
+        aria-describedby={futureYear ? undefined : "activity-navigation"}
+        onClick={(event) => {
+          const key = calendarDay(event.target);
+          if (key) setSelected(key);
+        }}
+        onKeyDown={(event) => {
+          const shift = { ArrowUp: -1, ArrowDown: 1, ArrowLeft: -7, ArrowRight: 7 }[event.key];
+          const key = calendarDay(event.target);
+          if (shift === undefined || !key) return;
+          event.preventDefault();
+          const next = new Date(`${key}T12:00:00`);
+          next.setDate(next.getDate() + shift);
+          const nextKey = localDayKey(next);
+          if (next.getFullYear() !== year || nextKey > today) return;
+          setSelected(nextKey);
+          event.currentTarget.querySelector<HTMLButtonElement>(`[data-day="${nextKey}"]`)?.focus();
+        }}>
         <div className="calendar-months">
-          {months.map(({ first, startRow, dates }) => <Fragment key={first.getMonth()}>
+          {heatmap.map(({ month, label: monthLabel, startRow, cells }) => <Fragment key={month}>
             <div className="weekday-labels" aria-hidden="true">
               {copy.activityWeekdays.map((label, index) => <span key={index}>{label}</span>)}
             </div>
             <div className="calendar-month">
-              <span className="calendar-month-label" aria-hidden="true">{monthFormat.format(first)}</span>
+              <span className="calendar-month-label" aria-hidden="true">{monthLabel}</span>
               <div className="calendar-month-days">
                 {Array.from({ length: startRow }, (_, row) => <span key={row} aria-hidden="true" />)}
-                {dates.map((date) => {
-                  const key = localDayKey(date);
-                  if (key > today) return <span className="activity-cell future" key={key} aria-hidden="true" />;
-                  const data = days[key] ?? { sessions: 0, minutes: 0 };
-                  const label = copy.activityDay(fullDateFormat.format(date), data.sessions, data.minutes);
-                  return <button type="button" key={key} className="activity-cell" data-day={key} data-count={data.sessions}
-                    data-level={activityLevel(data.minutes)} data-today={key === today || undefined}
-                    aria-label={label} title={label} aria-pressed={key === selected} tabIndex={key === selected ? 0 : -1}
-                    onClick={() => setSelected(key)} onKeyDown={(event) => {
-                      const shift = { ArrowUp: -1, ArrowDown: 1, ArrowLeft: -7, ArrowRight: 7 }[event.key];
-                      if (shift === undefined) return;
-                      event.preventDefault();
-                      const next = new Date(date);
-                      next.setDate(next.getDate() + shift);
-                      const nextKey = localDayKey(next);
-                      if (next.getFullYear() !== year || nextKey > today) return;
-                      setSelected(nextKey);
-                      calendar.current?.querySelector<HTMLButtonElement>(`[data-day="${nextKey}"]`)?.focus({ preventScroll: false });
-                    }} />;
-                })}
+                {cells.map(({ key, sessions, level, label }) => label === undefined
+                  ? <span className="activity-cell future" key={key} aria-hidden="true" />
+                  : <button type="button" key={key} className="activity-cell" data-day={key} data-count={sessions}
+                    data-level={level} data-today={key === today || undefined}
+                    aria-label={label} title={label} aria-pressed={key === selected} tabIndex={key === selected ? 0 : -1} />)}
               </div>
             </div>
           </Fragment>)}
         </div>
       </div>
       <div className="calendar-footer">
-        <p>{sessions === 0 ? copy.historyEmpty : copy.studyDays(yearDays.length)}</p>
+        <p>{sessions === 0 ? copy.historyEmpty : copy.studyDays(studiedDays)}</p>
         <details className="activity-legend range-legend">
           <summary className="range-legend-trigger" aria-label={copy.activityLegend}>
             <span className="button-label">{copy.activityLess}</span>
@@ -210,7 +237,7 @@ export function ActivityHistory({ active, activity, days, today, preferredYear, 
             shortBreaks={breaks.shortBreak.length} longBreaks={breaks.longBreak.length} active={active} copy={copy} />
           <div className="day-history-columns">
             <HistoryColumn kind="focus" title={copy.historyColumns.focus} label={copy.activityFocusSession}
-              durations={records.map(({ minutes }) => minutes)} empty={copy.dayEmpty} />
+              durations={focusDurations} empty={copy.dayEmpty} />
             <HistoryColumn kind="shortBreak" title={copy.historyColumns.shortBreak} label={copy.modeLabels.shortBreak}
               durations={breaks.shortBreak} empty={copy.historyColumns.emptyBreaks} />
             <HistoryColumn kind="longBreak" title={copy.historyColumns.longBreak} label={copy.modeLabels.longBreak}
@@ -220,7 +247,7 @@ export function ActivityHistory({ active, activity, days, today, preferredYear, 
           </div>
         </div>
       </section>}
-      <p className="activity-card-note"><Icon name="info" width="14" height="14" />{copy.historyLocal}</p>
+      <p className="activity-card-note"><Icon name="info" width="14" height="14" />{copy.historyStorage}</p>
     </section>
     <div className="activity-summary-cards">
       <StudyStats active={active} days={days} today={today} year={year} dateFormat={dateFormat} longestStreak={longestStreak} copy={copy} />

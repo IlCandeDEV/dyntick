@@ -1,0 +1,68 @@
+name: Benchmark mobile tab loading
+
+on:
+  push:
+    branches: [perf/mobile-tab-loading]
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
+      - name: Install locked dependencies and Chromium
+        run: |
+          bun install --frozen-lockfile
+          bun run --bun playwright install --with-deps chromium
+      - name: Build prefetch and single-bundle variants
+        run: |
+          bun run check
+          bun run build
+          mv dist "$RUNNER_TEMP/dyntick-prefetch"
+
+          cp src/App.tsx "$RUNNER_TEMP/DyntickApp.tsx"
+          trap 'cp "$RUNNER_TEMP/DyntickApp.tsx" src/App.tsx' EXIT
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("src/App.tsx")
+          text = path.read_text().replace("import { lazy, ", "import { ", 1)
+          start = text.index("const loadActivity = ")
+          end = text.index("function useSystemDark()", start)
+          text = text[:start] + (
+              'import { ActivityHistory } from "./ActivityHistory.tsx";\n'
+              'import { PlanningPage } from "./PlanningPage.tsx";\n'
+              'import { SettingsPage } from "./SettingsPage.tsx";\n\n'
+          ) + text[end:]
+          start = text.index("  useEffect(() => {\n    const preload = ")
+          end = text.index("  useEffect(() => {", start + 1)
+          path.write_text(text[:start] + text[end:])
+          PY
+          bun run build
+          mv dist "$RUNNER_TEMP/dyntick-single-bundle"
+          test -n "$(find "$RUNNER_TEMP/dyntick-prefetch/assets" -name 'ActivityHistory-*.js' -print -quit)"
+          test -z "$(find "$RUNNER_TEMP/dyntick-single-bundle/assets" -name 'ActivityHistory-*.js' -print -quit)"
+      - name: Measure both production builds in fresh mobile contexts
+        run: |
+          PORT=18084 STATIC_DIRECTORY="$RUNNER_TEMP/dyntick-prefetch" DATABASE_PATH="$RUNNER_TEMP/dyntick-prefetch.sqlite" bun run start > "$RUNNER_TEMP/dyntick-prefetch.log" 2>&1 &
+          prefetch_pid=$!
+          PORT=18085 STATIC_DIRECTORY="$RUNNER_TEMP/dyntick-single-bundle" DATABASE_PATH="$RUNNER_TEMP/dyntick-single-bundle.sqlite" bun run start > "$RUNNER_TEMP/dyntick-single-bundle.log" 2>&1 &
+          single_pid=$!
+          trap 'cat "$RUNNER_TEMP/dyntick-prefetch.log" "$RUNNER_TEMP/dyntick-single-bundle.log"; kill "$prefetch_pid" "$single_pid" 2>/dev/null || true' EXIT
+
+          for port in 18084 18085; do
+            curl --fail --silent --show-error --retry 20 --retry-all-errors --retry-delay 1 "http://127.0.0.1:$port/healthz"
+          done
+          bun run scripts/benchmark-tab-loading.ts
+      - name: Upload measurements
+        uses: actions/upload-artifact@v7
+        with:
+          name: mobile-tab-loading
+          path: .ci-output/tab-loading-benchmark/
+          if-no-files-found: error

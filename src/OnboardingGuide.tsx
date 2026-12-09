@@ -76,6 +76,7 @@ export function OnboardingGuide({ copy, page, stepId, tabLabel, opened, usedCont
     if (!tip || !highlight || !panel) return;
 
     let frame = 0;
+    let revealed = false;
     const resize = new ResizeObserver(schedule);
     const viewport = window.visualViewport;
     const attributes = new MutationObserver(schedule);
@@ -99,6 +100,10 @@ export function OnboardingGuide({ copy, page, stepId, tabLabel, opened, usedCont
         if (control) {
           describeControl(control, true);
           resize.observe(control);
+          if (!revealed) {
+            revealed = true;
+            revealTarget();
+          }
         }
       }
 
@@ -131,7 +136,6 @@ export function OnboardingGuide({ copy, page, stepId, tabLabel, opened, usedCont
     }
 
     position();
-    revealTarget();
     schedule();
     window.addEventListener("scroll", schedule, { capture: true, passive: true });
     window.addEventListener("resize", schedule);

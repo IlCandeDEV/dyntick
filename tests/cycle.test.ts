@@ -78,6 +78,12 @@ test("responsive cycles show every target without overflow or overlapping hitbox
       equal(layout.width, width);
       equal(layout.points.length, sessions * 2);
       equal(layout.arrows.length, layout.points.length);
+      for (const [index, arrow] of layout.arrows.entries()) {
+        const from = (arrow.from - layout.points[index].progress + 1) % 1;
+        const to = from + (arrow.to - arrow.from);
+        ok(from > 0 && to > from && to < 1 / layout.points.length && arrow.distance > 0,
+          "Each arrow advances once from its preceding button to its following button");
+      }
       const targets = layout.points.map((point, index) => ({
         left: point.x - (index === layout.points.length - 1 ? 26 : 22),
         right: point.x + (index === layout.points.length - 1 ? 26 : 22),
@@ -88,7 +94,7 @@ test("responsive cycles show every target without overflow or overlapping hitbox
         const p = layout.points[index];
         const oval = ((p.x - width / 2) / layout.rx) ** 2 + ((p.y - layout.height / 2) / layout.ry) ** 2;
         ok(Math.abs(oval - 1) < .001, "Every phase stays on the oval track");
-        const detailWidth = Math.min(110, width - 112);
+        const detailWidth = Math.max(0, Math.min(110, width - 112));
         ok(a.right + 2 <= width / 2 - detailWidth / 2 || a.left - 2 >= width / 2 + detailWidth / 2 || a.bottom + 2 <= layout.height / 2 - 50 || a.top - 2 >= layout.height / 2 + 50,
           "Cycle targets leave the center details unobstructed");
         ok(a.left >= 0 && a.right <= width && a.top >= 0 && a.bottom <= layout.height,

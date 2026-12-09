@@ -104,6 +104,17 @@ export function activityDays(activity: StudyActivity): Record<string, ActivityDa
   return days;
 }
 
+export function weekFocusMinutes(days: Record<string, ActivityDay>, today: string): number {
+  const monday = new Date(`${today}T12:00:00`);
+  monday.setDate(monday.getDate() - (monday.getDay() + 6) % 7);
+  let total = 0;
+  for (let index = 0; index < 7; index++) {
+    total += days[localDayKey(monday)]?.minutes ?? 0;
+    monday.setDate(monday.getDate() + 1);
+  }
+  return total;
+}
+
 export function currentStudyStreak(days: Record<string, ActivityDay>, today: string): number {
   // The keys already represent local days. Advance the date labels in UTC to avoid clock changes.
   const date = new Date(`${today}T00:00:00Z`);

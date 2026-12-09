@@ -2,8 +2,8 @@ import { Database } from "bun:sqlite";
 import { mkdirSync, chmodSync } from "node:fs";
 import { dirname } from "node:path";
 import { emptyActivity, mergeActivity, recordCompletion, type RecordedBreak, type StudyActivity } from "../src/activity.ts";
-import { DEFAULT_SESSION_MONTHS, EXAM_SESSIONS, MAX_EXAM_CREDITS, type Exam, type ExamMonth, type ExamSession, type PlanningAction } from "../src/planning.ts";
-import type { Action, Snapshot } from "../src/protocol.ts";
+import { DEFAULT_SESSION_MONTHS, EXAM_SESSIONS, MAX_EXAM_CREDITS, reorderExams, type Exam, type ExamMonth, type ExamSession, type PlanningAction } from "../src/planning.ts";
+import { snapshotVersion, type Action, type Snapshot } from "../src/protocol.ts";
 import { parsePreferences, parseTimer } from "../src/storage.ts";
 import {
   createTimer, DEFAULT_PREFERENCES, FIRST_ACTIVITY_YEAR, pauseTimer, resetTimer, scaleBreakDurations, selectMode,
@@ -38,7 +38,7 @@ export class StudyDatabase {
       this.db.exec("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
       this.db.transaction(() => {
         const version = this.db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version;
-        if (version > 15) throw new Error("This database needs a newer version of Dyntick.");
+        if (version > 16) throw new Error("This database needs a newer version of Dyntick.");
         // Version 2 had a 12-credit CHECK constraint that SQLite cannot widen in place.
         if (version === 2) this.db.exec("ALTER TABLE exams RENAME TO exams_v2;");
         this.db.exec(`
@@ -129,8 +129,9 @@ export class StudyDatabase {
           this.db.exec("ALTER TABLE exams ADD COLUMN grade TEXT;");
         }
         if (version < 13) {
+          // Keep the historical grade entry behavior for databases predating this preference.
           this.db.query("UPDATE study_state SET preferences = json_insert(preferences, '$.gradeSystem', ?)")
-            .run(DEFAULT_PREFERENCES.gradeSystem);
+            .run("free");
         }
         if (version < 14) {
           this.db.exec(`
@@ -144,6 +145,16 @@ export class StudyDatabase {
             this.db.exec("ALTER TABLE cycle_breaks ADD COLUMN mode TEXT CHECK (mode IN ('shortBreak', 'longBreak'));");
           }
           this.db.exec("PRAGMA user_version = 15;");
+        }
+        if (version < 16) {
+          const columns = this.db.query<{ name: string }, []>("PRAGMA table_info(exams)").all();
+          if (!columns.some(({ name }) => name === "display_order")) {
+            this.db.exec(`
+              ALTER TABLE exams ADD COLUMN display_order INTEGER NOT NULL DEFAULT 0;
+              UPDATE exams SET display_order = rowid;
+            `);
+          }
+          this.db.exec("CREATE INDEX IF NOT EXISTS exams_display_order ON exams(display_order); PRAGMA user_version = 16;");
         }
         this.db.query("INSERT OR IGNORE INTO study_state (id, instance_id, preferences, timer) VALUES (1, ?, ?, ?)")
           .run(crypto.randomUUID(), JSON.stringify(DEFAULT_PREFERENCES), JSON.stringify(createTimer(DEFAULT_PREFERENCES)));
@@ -181,16 +192,16 @@ export class StudyDatabase {
     const row = this.row();
     const timer = JSON.parse(row.timer) as TimerState;
     const settled = settleTimer(timer, timestamp);
-    if (settled === timer) return;
+    if (settled === timer) return row;
     if (timer.endAt !== null && timer.mode !== "focus") {
       this.db.query("INSERT INTO cycle_breaks (completion_id, start_at, end_at, mode) VALUES (?, ?, ?, ?)")
         .run(settled.completionId, timer.endAt - timer.durationMs, timer.endAt, timer.mode);
     }
     this.save(row, settled, JSON.parse(row.preferences) as Preferences);
+    return this.row();
   }
 
-  private snapshot(timestamp: number): Snapshot {
-    const row = this.row();
+  private snapshot(timestamp: number, row = this.row()): Snapshot {
     const sessionMonths = { ...DEFAULT_SESSION_MONTHS };
     for (const { session, months } of this.db.query<SessionMonthsRow, []>("SELECT session, months FROM session_months").all()) {
       sessionMonths[session] = JSON.parse(months) as ExamMonth[];
@@ -200,16 +211,19 @@ export class StudyDatabase {
       preferences: JSON.parse(row.preferences), timer: JSON.parse(row.timer), activity: this.activity(),
       cycleBreaks: this.db.query<RecordedBreak, []>("SELECT start_at AS startAt, end_at AS endAt, mode FROM cycle_breaks ORDER BY completion_id").all(),
       exams: this.db.query<ExamRow, []>(`SELECT id, name, academic_year AS academicYear, session, credits,
-        exam_date AS examDate, completed, grade FROM exams ORDER BY rowid`).all()
+        exam_date AS examDate, completed, grade FROM exams ORDER BY display_order`).all()
         .map(({ completed, ...exam }) => ({ ...exam, completed: completed === 1 })),
       sessionMonths };
   }
 
-  read(): Snapshot {
+  read(): Snapshot;
+  read(knownVersion: string | null): Snapshot | Pick<Snapshot, "serverNow">;
+  read(knownVersion: string | null = null) {
     return this.db.transaction(() => {
       const timestamp = this.now();
-      this.settle(timestamp);
-      return this.snapshot(timestamp);
+      const row = this.settle(timestamp);
+      if (knownVersion === snapshotVersion(row.instance_id, row.revision)) return { serverNow: timestamp };
+      return this.snapshot(timestamp, row);
     }).immediate();
   }
 
@@ -239,8 +253,8 @@ export class StudyDatabase {
     switch (action.type) {
       case "exam.create": {
         const { id, name, academicYear, session, credits = 0, examDate = null, completed = false, grade = null } = action.exam;
-        return this.db.query(`INSERT INTO exams (id, name, academic_year, session, credits, exam_date, completed, grade)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`)
+        return this.db.query(`INSERT INTO exams (id, name, academic_year, session, credits, exam_date, completed, grade, display_order)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(display_order), 0) + 1 FROM exams)) ON CONFLICT(id) DO NOTHING`)
           .run(id, name, academicYear, session, credits, examDate, Number(completed), grade).changes > 0;
       }
       case "exam.update": {
@@ -251,6 +265,18 @@ export class StudyDatabase {
           .run(name ?? null, session === undefined ? 0 : 1, session ?? null, credits ?? null,
             examDate === undefined ? 0 : 1, examDate ?? null, completed === undefined ? null : Number(completed),
             grade === undefined ? 0 : 1, grade ?? null, action.id).changes > 0;
+      }
+      case "exam.reorder": {
+        const rows = this.db.query<Pick<ExamRow, "id" | "academicYear" | "session" | "completed"> & { position: number }, []>(
+          "SELECT id, academic_year AS academicYear, session, completed, display_order AS position FROM exams ORDER BY display_order",
+        ).all().map((row) => ({ ...row, completed: row.completed === 1 }));
+        const reordered = reorderExams(rows, action.id, action.beforeId);
+        if (reordered === rows) return false;
+        const update = this.db.query("UPDATE exams SET display_order = ? WHERE id = ?");
+        reordered.forEach((row, index) => {
+          if (row !== rows[index]) update.run(rows[index].position, row.id);
+        });
+        return true;
       }
       case "exam.delete":
         return this.db.query("DELETE FROM exams WHERE id = ?").run(action.id).changes > 0;
@@ -265,11 +291,11 @@ export class StudyDatabase {
     // A conflict is returned after settling, so expiry is durable even for a stale command.
     const result: { state?: Snapshot; conflict?: Snapshot } = this.db.transaction(() => {
       const timestamp = this.now();
-      this.settle(timestamp);
-      if (this.duplicate(requestId, fingerprint)) return { state: this.snapshot(timestamp) };
-      const row = this.row();
-      if (row.revision !== revision) return { conflict: this.snapshot(timestamp) };
-      if (action.type === "exam.create" || action.type === "exam.update" || action.type === "exam.delete" || action.type === "session.months") {
+      const row = this.settle(timestamp);
+      if (this.duplicate(requestId, fingerprint)) return { state: this.snapshot(timestamp, row) };
+      if (row.revision !== revision) return { conflict: this.snapshot(timestamp, row) };
+      if (action.type === "exam.create" || action.type === "exam.update" || action.type === "exam.reorder" ||
+        action.type === "exam.delete" || action.type === "session.months") {
         if (!this.changePlanning(action)) return { conflict: this.snapshot(timestamp) };
         this.db.query("UPDATE study_state SET revision = revision + 1 WHERE id = 1").run();
         this.remember(requestId, fingerprint);
@@ -305,9 +331,8 @@ export class StudyDatabase {
     const fingerprint = "import:" + new Bun.CryptoHasher("sha256").update(JSON.stringify(payload)).digest("hex");
     return this.db.transaction(() => {
       const timestamp = this.now();
-      this.settle(timestamp);
-      if (this.duplicate(requestId, fingerprint)) return this.snapshot(timestamp);
-      const row = this.row();
+      const row = this.settle(timestamp);
+      if (this.duplicate(requestId, fingerprint)) return this.snapshot(timestamp, row);
       let preferences = JSON.parse(row.preferences) as Preferences;
       let timer = JSON.parse(row.timer) as TimerState;
       const legacyPreferences = payload.preferences ? parsePreferences(JSON.stringify(payload.preferences)) : preferences;

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApplication, type ApplicationOptions } from "../server/app.ts";
 import { createTimer, DEFAULT_PREFERENCES, pauseTimer, startTimer } from "../src/timer.ts";
-import type { Snapshot } from "../src/protocol.ts";
+import { snapshotVersion, SYNC_REVISION_HEADER, SYNC_TIME_HEADER, type Snapshot } from "../src/protocol.ts";
 import { academicYearAt, DEFAULT_SESSION_MONTHS, formatExamDate, MAX_EXAM_CREDITS, MAX_EXAM_GRADE_LENGTH, MAX_EXAM_NAME_LENGTH, parseExamDate } from "../src/planning.ts";
 
 const origin = "http://dyntick.test:8080";
@@ -107,6 +107,53 @@ test("a new SQLite instance starts with English defaults and a stable server ide
   equal((await f.state()).revision, first.revision, "Read-only polling must not create revisions");
   f.reopen();
   equal((await f.state()).instanceId, first.instanceId);
+});
+
+test("revision polling returns only the clock until a device changes the state", async () => {
+  const f = fixture();
+  const initial = await f.state();
+  const headers = { [SYNC_REVISION_HEADER]: snapshotVersion(initial.instanceId, initial.revision) };
+  f.setTime(start + 1000);
+  const unchanged = await f.request("/api/state", { headers });
+  equal(unchanged.status, 204);
+  equal(await unchanged.text(), "");
+  equal(unchanged.headers.get(SYNC_TIME_HEADER), String(start + 1000));
+  equal(unchanged.headers.get("Cache-Control"), "no-store");
+
+  const changed = await f.apply({ type: "preferences", patch: { soundEnabled: false } });
+  const otherDevice = await f.request("/api/state", { headers });
+  equal(otherDevice.status, 200);
+  deepEqual(await otherDevice.json(), changed);
+
+  const replacement = fixture();
+  await replacement.apply({ type: "preferences", patch: { soundEnabled: true } });
+  const reopened = await replacement.request("/api/state", {
+    headers: { [SYNC_REVISION_HEADER]: snapshotVersion(changed.instanceId, changed.revision) },
+  });
+  equal(reopened.status, 200);
+  const next = await reopened.json() as Snapshot;
+  equal(next.revision, changed.revision);
+  notEqual(next.instanceId, changed.instanceId);
+});
+
+test("a matching revision still settles an expired timer and returns the new completion once", async () => {
+  const f = fixture();
+  const running = await f.apply({ type: "start" });
+  const headers = { [SYNC_REVISION_HEADER]: snapshotVersion(running.instanceId, running.revision) };
+  ok(running.timer.endAt !== null);
+  f.setTime(running.timer.endAt - 1);
+  equal((await f.request("/api/state", { headers })).status, 204);
+  f.setTime(running.timer.endAt);
+  const expired = await f.request("/api/state", { headers });
+  equal(expired.status, 200);
+  const completed = await expired.json() as Snapshot;
+  equal(completed.revision, running.revision + 1);
+  equal(completed.timer.status, "completed");
+  equal(Object.keys(completed.activity.entries).length, 1);
+  equal((await f.request("/api/state", {
+    headers: { [SYNC_REVISION_HEADER]: snapshotVersion(completed.instanceId, completed.revision) },
+  })).status, 204);
+  deepEqual(await f.state(), completed);
 });
 
 test("desktop notifications default to off on upgrade and persist independently of sound and timer state", async () => {
@@ -377,6 +424,33 @@ test("a version 2 plan keeps its exams and timer when the credit range is widene
   const saved = await f.state();
   equal(saved.preferences.creditSystem, "CATS");
   deepEqual(saved.exams, [{ ...exam, credits: MAX_EXAM_CREDITS, examDate: null, completed: false, grade: null }]);
+});
+
+test("exam ordering survives migration, retries, and restarts", async () => {
+  const f = fixture();
+  for (const [id, session] of [["a", null], ["winter", "winter"], ["b", null], ["c", null]]) {
+    await f.apply({ type: "exam.create", exam: { id, name: id, academicYear: 2026, session } });
+  }
+  const sqlite = new Database(join(f.directory, "dyntick.sqlite"));
+  sqlite.exec("DROP INDEX exams_display_order; ALTER TABLE exams DROP COLUMN display_order; PRAGMA user_version = 15;");
+  sqlite.close();
+  f.reopen();
+
+  const initial = await f.state();
+  deepEqual(initial.exams.map(({ id }) => id), ["a", "winter", "b", "c"]);
+  equal((await f.action({ type: "exam.reorder", id: "c", beforeId: "winter" })).status, 409);
+  equal((await f.action({ type: "exam.reorder", id: "c" })).status, 400);
+  const move = { type: "exam.reorder", id: "c", beforeId: "a" };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const response = await f.action(move, initial.revision, "reorder-retry");
+    equal(response.status, 200);
+    equal((await response.json() as Snapshot).revision, initial.revision + 1);
+  }
+  f.reopen();
+  const saved = await f.state();
+  deepEqual(saved.exams, [initial.exams[3], initial.exams[1], initial.exams[0], initial.exams[2]]);
+  const added = await f.apply({ type: "exam.create", exam: { id: "new", name: "New", academicYear: 2026, session: null } });
+  deepEqual(added.exams.map(({ id }) => id), ["c", "winter", "a", "b", "new"]);
 });
 
 test("exam dates are optional calendar dates and survive migration, changes of session and restarts", async () => {

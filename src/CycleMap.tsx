@@ -1,11 +1,12 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Icon } from "./Icons.tsx";
-import { cyclePhases, cycleLayout } from "./cycle.ts";
+import { CYCLE_ARROW_PATH, CYCLE_ARROW_STROKE, cyclePhases, cycleLayout } from "./cycle.ts";
 import type { Messages } from "./i18n.ts";
 import type { Preferences, TimerState } from "./timer.ts";
 
 export const CycleMap = memo(function CycleMap({ preferences, timer, copy }: { preferences: Preferences; timer: TimerState; copy: Messages }) {
   const viewport = useRef<HTMLDivElement>(null);
+  const arrowMask = useId();
   const [availableWidth, setAvailableWidth] = useState(280);
   const [inspection, setInspection] = useState<string | null>(null);
   const phases = cyclePhases(preferences, timer);
@@ -31,10 +32,28 @@ export const CycleMap = memo(function CycleMap({ preferences, timer, copy }: { p
       <div className="cycle-map-viewport" ref={viewport} data-testid="cycle-map">
         <div className="cycle-map-canvas" style={{ height: layout.height }}>
           <svg className="cycle-map-track" width="100%" height={layout.height}
-            viewBox={`0 0 ${layout.width} ${layout.height}`} aria-hidden="true">
-            <ellipse cx={layout.width / 2} cy={layout.height / 2} rx={layout.rx} ry={layout.ry} />
-            {layout.arrows.map((point, index) => <path key={index} d="M -3.5 -3.5 0 0 -3.5 3.5"
-              transform={`translate(${point.x} ${point.y}) rotate(${point.angle})`} />)}
+            viewBox={`0 0 ${layout.width} ${layout.height}`} aria-hidden="true"
+            style={{ "--cycle-track-path": `path("${layout.trackPath}")` } as CSSProperties}>
+            <path className="cycle-map-outline" d={layout.trackPath} />
+            <mask id={arrowMask} maskUnits="userSpaceOnUse" x="0" y="0" width={layout.width} height={layout.height}>
+              <rect width={layout.width} height={layout.height} fill="white" />
+              {layout.points.map(({ x, y, face }, index) => (
+                <rect key={index} x={x - face.width / 2} y={y - face.height / 2}
+                  width={face.width} height={face.height} rx={face.radius} fill="black" />
+              ))}
+            </mask>
+            <g mask={`url(#${arrowMask})`}>
+              {layout.arrows.map((point, index) => (
+                <path key={index} className="cycle-map-arrow" d={CYCLE_ARROW_PATH} strokeWidth={CYCLE_ARROW_STROKE}
+                  style={{
+                    "--cycle-arrow-center": `${100 * point.progress}%`,
+                    "--cycle-arrow-start": `${100 * point.from}%`,
+                    "--cycle-arrow-end": `${100 * point.to}%`,
+                    "--cycle-arrow-distance": point.distance,
+                  } as CSSProperties}
+                  transform={`translate(${point.x} ${point.y}) rotate(${point.rotation})`} />
+              ))}
+            </g>
           </svg>
           <ol className="cycle-map-nodes" aria-label={copy.cycleSessions}>
             {phases.map((phase, index) => {
@@ -46,7 +65,12 @@ export const CycleMap = memo(function CycleMap({ preferences, timer, copy }: { p
                   data-done={phase.done} data-testid={`cycle-node-${phase.id}`}
                   aria-label={label} aria-current={phase.current ? "step" : undefined}
                   aria-pressed={selected?.id === phase.id} tabIndex={selected?.id === phase.id || (!selected && index === 0) ? 0 : -1}
-                  style={{ left: point.x, top: point.y }} onClick={() => setInspection(phase.id)}
+                  style={{
+                    left: point.x, top: point.y,
+                    "--cycle-face-width": `${point.face.width}px`,
+                    "--cycle-face-height": `${point.face.height}px`,
+                    "--cycle-face-radius": `${point.face.radius}px`,
+                  } as CSSProperties} onClick={() => setInspection(phase.id)}
                   onKeyDown={(event) => {
                     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
                     const delta = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
