@@ -4,13 +4,15 @@ import { closeDialog, openDialog } from "./dialogMotion.ts";
 import type { Messages } from "./i18n.ts";
 import { examMonthLabels } from "./planning.ts";
 import { SelectMenu } from "./SelectMenu.tsx";
+import { orderedWeekdays, weekdayIndex, type WeekStart } from "./week.ts";
 
 const DAY_OFFSET: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
 
-export function ExamDatePicker({ selected, today, copy, onSelect, onDismiss }: {
+export function ExamDatePicker({ selected, today, copy, weekStart, onSelect, onDismiss }: {
   selected: string | null;
   today: string;
   copy: Messages;
+  weekStart: WeekStart;
   onSelect: (date: string) => void;
   onDismiss: () => void;
 }) {
@@ -28,7 +30,7 @@ export function ExamDatePicker({ selected, today, copy, onSelect, onDismiss }: {
   const last = new Date(first);
   last.setUTCMonth(month, 0);
   const daysInMonth = last.getUTCDate();
-  const startColumn = (first.getUTCDay() + 6) % 7 + 1;
+  const startColumn = weekdayIndex(first.getUTCDay(), weekStart) + 1;
   const activeDay = Math.min(day, daysInMonth);
   const dismiss = () => closeDialog(dialog.current, onDismiss);
   const { dateFormat, months } = useMemo(() => ({
@@ -83,7 +85,7 @@ export function ExamDatePicker({ selected, today, copy, onSelect, onDismiss }: {
         </label>
       </div>
       <div className="exam-calendar-days" role="group" aria-label={`${months[month - 1].label} ${year}`}>
-        {copy.activityWeekdays.map((label) => <span key={label} aria-hidden="true">{label}</span>)}
+        {orderedWeekdays(copy.activityWeekdays, weekStart).map((label) => <span key={label} aria-hidden="true">{label}</span>)}
         {Array.from({ length: daysInMonth }, (_, index) => {
           const date = new Date(first);
           date.setUTCDate(index + 1);

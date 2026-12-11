@@ -3,7 +3,7 @@ import { deepEqual, equal, notDeepEqual, notEqual, ok, strictEqual } from "node:
 import {
   activityCalendarYears, activityDays, activityLevel, bestStudyDay, calendarMonths, currentStudyStreak, emptyActivity,
   focusAveragePath, localDayKey, longestStudyStreak, mergeActivity, monthlyFocus, monthlyFocusTimeline, monthlyStudyStats, parseActivity,
-  recordCompletion, studyStreakMilestones,
+  recordCompletion, studyStreakMilestones, weekFocusMinutes,
 } from "../src/activity.ts";
 import { interpolateFocusChart, interpolateGradeChart, smoothTrendPath, trendStroke } from "../src/chart.ts";
 import { sampleActivityHistory } from "../src/sampleActivity.ts";
@@ -123,6 +123,17 @@ test("calendar months begin on their actual weekday and a leap day remains in Fe
   equal(localDayKey(months[2].dates[0]), "2024-03-01");
   equal(months.reduce((length, month) => length + month.dates.length, 0), 366);
   equal(calendarMonths(2025)[1].dates.length, 28);
+});
+
+test("Sunday-first activity weeks align the heatmap and the current week total", () => {
+  equal(calendarMonths(2026, "sunday")[1].startRow, 0);
+  equal(calendarMonths(2026)[1].startRow, 6);
+  const days = {
+    "2026-01-26": { sessions: 1, minutes: 25 },
+    "2026-02-01": { sessions: 1, minutes: 45 },
+  };
+  equal(weekFocusMinutes(days, "2026-02-01", "sunday"), 45);
+  equal(weekFocusMinutes(days, "2026-02-01"), 70);
 });
 
 test("activity-year settings offer current, previous, recorded and saved years from launch onward", () => {

@@ -1,3 +1,5 @@
+import { DEFAULT_WEEK_START, weekdayIndex, type WeekStart } from "./week.ts";
+
 export const EXAM_SESSIONS = ["winter", "summer", "resit"] as const;
 export type ExamSession = typeof EXAM_SESSIONS[number];
 
@@ -12,7 +14,7 @@ export const MAX_EXAM_NAME_LENGTH = 80;
 export const MAX_EXAM_CREDITS = 100;
 export const MAX_EXAM_GRADE_LENGTH = 24;
 export const FIRST_ACADEMIC_YEAR = 2025;
-export const CREDIT_SYSTEMS = ["CFU", "ECTS", "CATS"] as const;
+export const CREDIT_SYSTEMS = ["CFU", "ECTS", "CATS", "US"] as const;
 export type CreditSystem = typeof CREDIT_SYSTEMS[number];
 export const GRADE_SYSTEMS = ["free", "outOf30", "outOf15", "letter", "percentage"] as const;
 export type GradeSystem = typeof GRADE_SYSTEMS[number];
@@ -39,6 +41,10 @@ export function isCreditSystem(value: unknown): value is CreditSystem {
 
 export function isGradeSystem(value: unknown): value is GradeSystem {
   return GRADE_SYSTEMS.some((system) => system === value);
+}
+
+export function defaultGradeSystem(creditSystem: CreditSystem): GradeSystem {
+  return creditSystem === "CFU" ? "outOf30" : "free";
 }
 
 export function isPointGradeSystem(system: GradeSystem): system is PointGradeSystem {
@@ -132,9 +138,9 @@ export function examRoadmap(exams: readonly Exam[]) {
   return byMonth;
 }
 
-export function examCalendarWeeks(month: string) {
+export function examCalendarWeeks(month: string, weekStart: WeekStart = DEFAULT_WEEK_START) {
   const first = new Date(`${month}-01T00:00:00Z`);
-  const start = (first.getUTCDay() + 6) % 7;
+  const start = weekdayIndex(first.getUTCDay(), weekStart);
   const last = new Date(first);
   last.setUTCMonth(last.getUTCMonth() + 1, 0);
   const days = last.getUTCDate();
@@ -225,8 +231,30 @@ export function examProgress(exams: readonly Exam[], trendSystem: GradeSystem = 
 export type ExamZone = ExamSession | "unscheduled" | "completed";
 export type ExamZones = Record<ExamZone, { exams: Exam[]; credits: number }>;
 
-export function examDestination(exam: Exam): ExamZone {
+export function examDestination(exam: Pick<Exam, "completed" | "session">): ExamZone {
   return exam.completed ? "completed" : exam.session ?? "unscheduled";
+}
+
+export function reorderExams<T extends Pick<Exam, "id" | "academicYear" | "session" | "completed">>(
+  exams: readonly T[], id: string, beforeId: string | null,
+): readonly T[] {
+  const exam = exams.find((item) => item.id === id);
+  if (!exam || id === beforeId) return exams;
+  const zone = examDestination(exam);
+  const slots: number[] = [];
+  exams.forEach((item, index) => {
+    if (item.academicYear === exam.academicYear && examDestination(item) === zone) slots.push(index);
+  });
+  const from = slots.findIndex((slot) => exams[slot].id === id);
+  const anchor = beforeId === null ? slots.length : slots.findIndex((slot) => exams[slot].id === beforeId);
+  const to = anchor - Number(from < anchor);
+  if (anchor < 0 || from === to) return exams;
+
+  const reordered = exams.slice();
+  const step = Math.sign(to - from);
+  for (let index = from; index !== to; index += step) reordered[slots[index]] = exams[slots[index + step]];
+  reordered[slots[to]] = exam;
+  return reordered;
 }
 
 export function examZonesForYear(exams: readonly Exam[], year: number): ExamZones {
@@ -244,6 +272,7 @@ export function examZonesForYear(exams: readonly Exam[], year: number): ExamZone
 }
 
 export function examWorkloadLimits(creditSystem: CreditSystem) {
+  if (creditSystem === "US") return { lightMax: 7, moderateMax: 12 };
   const scale = creditSystem === "CATS" ? 2 : 1;
   return { lightMax: 15 * scale, moderateMax: 24 * scale };
 }
@@ -269,6 +298,7 @@ export type ExamPatch = Partial<Pick<Exam, "name" | "session" | "credits" | "exa
 export type ExamAction =
   | { type: "exam.create"; exam: Pick<Exam, "id" | "academicYear" | "name" | "session"> & ExamPatch }
   | { type: "exam.update"; id: string; patch: ExamPatch }
+  | { type: "exam.reorder"; id: string; beforeId: string | null }
   | { type: "exam.delete"; id: string };
 
 export type SessionMonthsAction = { type: "session.months"; session: ExamSession; months: readonly ExamMonth[] };

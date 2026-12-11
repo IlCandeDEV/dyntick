@@ -3,6 +3,7 @@ import type { SVGProps } from "react";
 export type IconName =
   | "timer" | "play" | "pause" | "reset" | "settings" | "sun" | "moon"
   | "sound" | "muted" | "arrow" | "check" | "close" | "lifebuoy" | "cup" | "display"
+  | "expand" | "collapse"
   | "book" | "spark" | "chevron" | "dashboard" | "activity" | "calendar" | "calendar-pending" | "keyboard" | "globe" | "repeat"
   | "planning" | "snow" | "waves" | "plus" | "minus" | "grip" | "pencil" | "info" | "flame" | "trophy" | "lock" | "graduation-cap" | "medal" | "scale"
   | "seed" | "germinating-seed" | "sprout" | "leafy-plant" | "flower-bud" | "flower" | "radiant-bloom";
@@ -46,6 +47,8 @@ const paths: Record<IconName, string[]> = {
   lock: ["M7 10V7a5 5 0 0 1 10 0v3M6 10h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2ZM12 14v3"],
   lifebuoy: ["M20.4 12a8.4 8.4 0 1 1-16.8 0 8.4 8.4 0 0 1 16.8 0ZM16.1 12a4.1 4.1 0 1 1-8.2 0 4.1 4.1 0 0 1 8.2 0Z"],
   display: ["M3 5h18v12H3z", "M12 17v4m-4 0h8"],
+  expand: ["M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"],
+  collapse: ["M4 9h5V4m6 0v5h5M9 20v-5H4m11 5v-5h5"],
   cup: [
     "M5 9h12l-1 5a4.5 4.5 0 0 1-4.4 3.6h-1.2A4.5 4.5 0 0 1 6 14L5 9Z",
     "M16.7 10h2.5a2 2 0 0 1 0 4h-3.1",

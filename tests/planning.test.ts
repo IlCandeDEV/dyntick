@@ -3,12 +3,24 @@ import { deepEqual, equal, notEqual, ok } from "node:assert/strict";
 import {
   acceptsExamGradeInput, examGradeBadge, examGradeFromPosition, examGradeRange, EXAM_SESSIONS, examWorkload, examWorkloadLimits,
   adjacentExamMonth, DEFAULT_SESSION_MONTHS, examCalendarWeeks, examProgress, examRoadmap, examSessionForDate, examZonesForYear, formatGradeAverage,
-  GRADE_SYSTEMS, isExamDate, nextUpcomingExam, NO_GRADE_POSITION, parseExamGrade, planningAcademicYears, type Exam,
+  GRADE_SYSTEMS, isExamDate, nextUpcomingExam, NO_GRADE_POSITION, parseExamGrade, planningAcademicYears, reorderExams, type Exam,
 } from "../src/planning.ts";
-import { createSampleExams, sampleExamCount, sampleExamsForGradeSystem, type SampleExamSettings } from "../src/sampleExams.ts";
+import { applySampleExamAction, createSampleExams, sampleExamCount, sampleExamsForGradeSystem, type SampleExamSettings } from "../src/sampleExams.ts";
 
 const exam = (name: string, fields: Partial<Exam> = {}): Exam => ({
   id: name, name, academicYear: 2026, session: "winter", credits: 0, examDate: null, completed: false, grade: null, ...fields,
+});
+
+test("reordering moves only exams in the same section and academic year", () => {
+  const exams = [exam("A"), exam("summer", { session: "summer" }), exam("B"), exam("2025", { academicYear: 2025 }),
+    exam("C"), exam("completed", { completed: true })];
+  const moved = reorderExams(exams, "C", "A");
+  deepEqual(moved.map(({ id }) => id), ["C", "summer", "A", "2025", "B", "completed"]);
+  equal(reorderExams(moved, "C", "A"), moved);
+  for (const beforeId of ["C", "missing", "2025", "summer", "completed", null]) {
+    equal(reorderExams(exams, "C", beforeId), exams);
+  }
+  deepEqual(applySampleExamAction(moved, { type: "exam.reorder", id: "C", beforeId: null }), exams);
 });
 
 for (const gradeSystem of GRADE_SYSTEMS) {
@@ -165,6 +177,9 @@ test("the exam calendar uses Monday-first weeks and navigates across calendar ye
   equal(leapMonth.flat().filter(Boolean).length, 29);
   equal(leapMonth.at(-1)?.[1], "2028-02-29");
   equal(examCalendarWeeks("2026-02").flat().filter(Boolean).length, 28);
+  deepEqual(examCalendarWeeks("2026-02", "sunday")[0], [
+    "2026-02-01", "2026-02-02", "2026-02-03", "2026-02-04", "2026-02-05", "2026-02-06", "2026-02-07",
+  ]);
   equal(adjacentExamMonth("2026-12", 1), "2027-01");
   equal(adjacentExamMonth("2027-01", -1), "2026-12");
   equal(adjacentExamMonth("0001-01", -1), null);
@@ -217,6 +232,7 @@ test("credit systems set workload cutoffs at equivalent loads", () => {
   deepEqual(cats, { lightMax: 30, moderateMax: 48 });
   deepEqual([30, 31, 48, 49].map((credits) => examWorkload(credits, cats)), ["light", "moderate", "moderate", "heavy"]);
   deepEqual([16, 25].map((credits) => examWorkload(credits, cats)), ["light", "light"]);
+  deepEqual(examWorkloadLimits("US"), { lightMax: 7, moderateMax: 12 });
 });
 
 test("exam grades follow the chosen scale and can be left blank", () => {

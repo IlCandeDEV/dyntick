@@ -1,7 +1,7 @@
 import { localDayKey } from "./activity.ts";
 import {
   examGradeFromPosition, examSessionForDate, isExamDate, isExamSession, isGradeSystem, isPlanningYear, LETTER_GRADES,
-  MAX_EXAM_CREDITS, MAX_EXAM_GRADE_LENGTH, MAX_EXAM_NAME_LENGTH, type Exam, type ExamAction, type GradeSystem, type SessionMonths,
+  MAX_EXAM_CREDITS, MAX_EXAM_GRADE_LENGTH, MAX_EXAM_NAME_LENGTH, reorderExams, type Exam, type ExamAction, type GradeSystem, type SessionMonths,
 } from "./planning.ts";
 import { SAMPLE_PRESETS, type SamplePreset } from "./sampleActivity.ts";
 
@@ -100,6 +100,8 @@ export function applySampleExamAction(exams: readonly Exam[], action: ExamAction
     }
     case "exam.update":
       return exams.map((exam) => exam.id === action.id ? { ...exam, ...action.patch } : exam);
+    case "exam.reorder":
+      return reorderExams(exams, action.id, action.beforeId);
     case "exam.delete":
       return exams.filter(({ id }) => id !== action.id);
   }

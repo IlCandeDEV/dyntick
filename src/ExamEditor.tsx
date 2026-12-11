@@ -13,6 +13,7 @@ import {
   type CreditSystem, type DateFormat, type Exam, type ExamAction, type ExamPatch, type ExamSession, type GradeSystem, type SessionMonths,
 } from "./planning.ts";
 import { useSwitchFeedback } from "./useSwitchFeedback.ts";
+import type { WeekStart } from "./week.ts";
 
 export type ExamEditorDraft = { exam: Exam; creating: boolean };
 export type ExamEditorOptions = {
@@ -20,6 +21,7 @@ export type ExamEditorOptions = {
   gradeSystem: GradeSystem;
   sessionMonths: Readonly<SessionMonths>;
   dateFormat: DateFormat;
+  weekStart: WeekStart;
   messages: Messages;
   today: string;
   disabled: boolean;
@@ -34,7 +36,7 @@ function gradeRangePercent(position: number, max: number): string {
   return `${100 * (position - NO_GRADE_POSITION) / (max - NO_GRADE_POSITION)}%`;
 }
 
-export function ExamEditor({ editor, exams, currentExam, creditSystem, gradeSystem, sessionMonths, dateFormat, messages, today, disabled: unavailable, saving, status, onChange, onDismiss }: ExamEditorOptions & {
+export function ExamEditor({ editor, exams, currentExam, creditSystem, gradeSystem, sessionMonths, dateFormat, messages, today, weekStart, disabled: unavailable, saving, status, onChange, onDismiss }: ExamEditorOptions & {
   editor: ExamEditorDraft;
   exams: readonly Exam[];
   currentExam: Exam | undefined;
@@ -42,6 +44,7 @@ export function ExamEditor({ editor, exams, currentExam, creditSystem, gradeSyst
 }) {
   const { exam, creating } = editor;
   const copy = messages.planning;
+  const creditLabel = creditSystem === "US" ? copy.creditSystemNames.US : `${copy.examCredits} (${copy.creditSystemNames[creditSystem]})`;
   const dialog = useRef<HTMLDialogElement>(null);
   const dateField = useRef<HTMLInputElement>(null);
   const confirmQuestion = useRef<HTMLParagraphElement>(null);
@@ -196,7 +199,7 @@ export function ExamEditor({ editor, exams, currentExam, creditSystem, gradeSyst
                 ...EXAM_SESSIONS.map((period) => ({ value: period, label: copy.sessions[period] })),
               ]} onChange={(value) => setSessionChoice({ session: isExamSession(value) ? value : null, date: examDate })} />
             <div className="field">
-              <label htmlFor="exam-editor-credits">{copy.examCredits} ({creditSystem})</label>
+              <label htmlFor="exam-editor-credits">{creditLabel}</label>
               <div className="number-field exam-credit-stepper">
                 <Button label={copy.decreaseExamCredits} type="button" variant="secondary" size="lg" isIconOnly
                   className="secondary-icon-button exam-editor-icon-button" icon={<Icon name="minus" width="16" height="16" />}
@@ -316,7 +319,7 @@ export function ExamEditor({ editor, exams, currentExam, creditSystem, gradeSyst
         </footer>
       </form>
     </dialog>
-    {calendarOpen && <ExamDatePicker selected={examDate} today={today} copy={messages}
+    {calendarOpen && <ExamDatePicker selected={examDate} today={today} copy={messages} weekStart={weekStart}
       onSelect={(date) => { setDateInput(formatExamDate(date, inputFormat)); setCalendarOpen(false); }}
       onDismiss={() => setCalendarOpen(false)} />}
   </>;

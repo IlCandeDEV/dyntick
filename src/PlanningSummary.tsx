@@ -15,6 +15,7 @@ export function PlanningSummary({ exams, zones, today, creditSystem, dateFormat,
   messages: Messages;
 }) {
   const copy = messages.planning;
+  const creditLabel = copy.creditSystemNames[creditSystem];
   const rangesId = useId();
   const [rangesOpen, setRangesOpen] = useState(false);
   const limits = examWorkloadLimits(creditSystem);
@@ -40,7 +41,7 @@ export function PlanningSummary({ exams, zones, today, creditSystem, dateFormat,
               <div key={session}>
                 <dt>{copy.sessions[session]}</dt>
                 <dd>
-                  <strong>{number.format(credits)} <span>{creditSystem}</span></strong>
+                  <strong>{number.format(credits)} <span>{creditLabel}</span></strong>
                   <span className="exam-workload-status" data-workload={workload}>{copy.workloadLevels[workload]}</span>
                 </dd>
               </div>
@@ -62,7 +63,7 @@ export function PlanningSummary({ exams, zones, today, creditSystem, dateFormat,
             <ul role="list">
               {ranges.map(([level, range]) => <li key={level}>
                 <span className="exam-workload-status" data-workload={level}>{copy.workloadLevels[level]}</span>
-                <span>{range} {creditSystem}</span>
+                <span>{range} {creditLabel}</span>
               </li>)}
             </ul>
           </div>
@@ -83,7 +84,7 @@ export function PlanningSummary({ exams, zones, today, creditSystem, dateFormat,
             </div>
             <div>
               <dt>{copy.examCredits}</dt>
-              <dd>{number.format(next.credits)} {creditSystem}</dd>
+              <dd>{number.format(next.credits)} {creditLabel}</dd>
             </div>
           </dl>
         </div> : <p className="next-exam-empty">{copy.noUpcomingExams}</p>}

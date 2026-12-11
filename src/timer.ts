@@ -1,4 +1,5 @@
-import type { CreditSystem, DateFormat, GradeSystem } from "./planning.ts";
+import { defaultGradeSystem, type CreditSystem, type DateFormat, type GradeSystem } from "./planning.ts";
+import { DEFAULT_WEEK_START, type WeekStart } from "./week.ts";
 
 export type Mode = "focus" | "shortBreak" | "longBreak";
 export type TimerStatus = "idle" | "running" | "paused" | "completed";
@@ -7,6 +8,7 @@ export const LANGUAGES = ["en", "it", "de", "es"] as const;
 export const HOUR_FORMATS = ["24h", "12h"] as const;
 export const MAX_CYCLE_SESSIONS = 6;
 export const MAX_TIMER_MINUTES = 180;
+export const MAX_DISPLAY_NAME_LENGTH = 35;
 export const TIMER_DURATION_KEYS = ["focusMinutes", "shortBreakMinutes", "longBreakMinutes"] as const;
 export const FIRST_ACTIVITY_YEAR = 2026;
 export type Language = typeof LANGUAGES[number];
@@ -22,6 +24,17 @@ export function isHourFormat(value: unknown): value is HourFormat {
 
 export function isActivityYear(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= FIRST_ACTIVITY_YEAR && value <= 9999;
+}
+
+export function parseDisplayName(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const name = value.trim();
+  return name.length <= MAX_DISPLAY_NAME_LENGTH && !/[\p{Cc}\u2028\u2029]/u.test(name) ? formatDisplayName(name) : null;
+}
+
+export function formatDisplayName(value: string): string {
+  return value.trim().replace(/\p{L}/u, (initial) => initial.toUpperCase())
+    .slice(0, MAX_DISPLAY_NAME_LENGTH).replace(/[\uD800-\uDBFF]$/, "").trimEnd();
 }
 
 export interface FocusCompletion {
@@ -56,10 +69,13 @@ export function scaleBreakDurations(focusMinutes: number, baseline: TimerDuratio
 }
 
 export interface Preferences extends TimerDurations {
+  displayName: string;
   longBreakInterval: number;
   durationProportions: TimerDurations | null;
   soundEnabled: boolean;
   notificationsEnabled: boolean;
+  autoStartBreaks: boolean;
+  autoStartFocus: boolean;
   theme: ThemeMode;
   language: Language;
   creditSystem: CreditSystem;
@@ -67,6 +83,7 @@ export interface Preferences extends TimerDurations {
   dateFormat: DateFormat;
   hourFormat: HourFormat;
   activityYear: number | null;
+  weekStart: WeekStart;
   planningYear: number | null;
 }
 
@@ -80,11 +97,13 @@ export interface TimerState {
   completedFocuses: number;
   completedBreaks?: readonly CompletedBreak[];
   completionId: number;
+  lastCompletedMode?: Mode;
   focusSessionId: string | null;
   lastFocusCompletion: FocusCompletion | null;
 }
 
 export const DEFAULT_PREFERENCES: Readonly<Preferences> = Object.freeze({
+  displayName: "",
   focusMinutes: 25,
   shortBreakMinutes: 5,
   longBreakMinutes: 15,
@@ -92,13 +111,16 @@ export const DEFAULT_PREFERENCES: Readonly<Preferences> = Object.freeze({
   durationProportions: null,
   soundEnabled: true,
   notificationsEnabled: false,
+  autoStartBreaks: false,
+  autoStartFocus: false,
   theme: "dark",
   language: "en",
   creditSystem: "CFU",
-  gradeSystem: "free",
+  gradeSystem: defaultGradeSystem("CFU"),
   dateFormat: "dmy",
   hourFormat: "24h",
   activityYear: null,
+  weekStart: DEFAULT_WEEK_START,
   planningYear: null,
 });
 
@@ -156,7 +178,7 @@ function breakProgress(state: TimerState): readonly CompletedBreak[] {
   return state.completedBreaks ?? (state.status === "completed" ? recordBreak(state) : []);
 }
 
-/** Finish the current phase once. Never credit or start unattended future phases. */
+/** Record completion of the current phase once. */
 export function settleTimer(state: TimerState, now: number): TimerState {
   if (state.status !== "running" || state.endAt === null || now < state.endAt) return state;
   const lastFocusCompletion = state.mode === "focus"
@@ -176,6 +198,7 @@ export function settleTimer(state: TimerState, now: number): TimerState {
     completedFocuses: state.completedFocuses + (state.mode === "focus" ? 1 : 0),
     completedBreaks: recordBreak(state),
     completionId: state.completionId + 1,
+    lastCompletedMode: state.mode,
     lastFocusCompletion,
   };
 }
@@ -209,6 +232,7 @@ export function startTimer(
     const newCycle = mode === "focus" && state.completedFocuses >= preferences.longBreakInterval;
     state = createTimer(preferences, mode, newCycle ? 0 : state.completedFocuses, state.completionId,
       state.lastFocusCompletion, newCycle ? [] : breakProgress(state));
+    if (current.lastCompletedMode) state.lastCompletedMode = current.lastCompletedMode;
   }
   return {
     ...state,
@@ -216,6 +240,14 @@ export function startTimer(
     endAt: now + state.remainingMs,
     focusSessionId: state.mode === "focus" ? state.focusSessionId ?? createCompletionId() : null,
   };
+}
+
+export function startNextAutomatically(completed: TimerState, preferences: Preferences, deadline: number, now: number): TimerState {
+  const next = nextMode(completed, preferences);
+  const autoStart = next === "focus" ? preferences.autoStartFocus : preferences.autoStartBreaks;
+  // Recover the next phase only while it would still be running. Missed intervals never count as completed.
+  if (!autoStart || now >= deadline + durationFor(next, preferences)) return completed;
+  return startTimer(completed, preferences, deadline);
 }
 
 export function pauseTimer(current: TimerState, now: number): TimerState {
@@ -262,4 +294,8 @@ export function updateDurations(state: TimerState, preferences: Preferences): Ti
 export function formatTime(milliseconds: number): string {
   const seconds = Math.max(0, Math.ceil(milliseconds / 1000));
   return `${Math.floor(seconds / 60).toString().padStart(2, "0")}:${(seconds % 60).toString().padStart(2, "0")}`;
+}
+
+export function msToNextCountdownSecond(remainingMs: number): number {
+  return remainingMs > 0 ? remainingMs % 1000 || 1000 : Infinity;
 }

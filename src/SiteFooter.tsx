@@ -57,16 +57,16 @@ export const SiteFooter = memo(function SiteFooter({ copy }: { copy: Messages })
         <span className="button-label">GitHub</span><Icon name="arrow" width="15" height="15" />
       </a>
     </div>
-    {latest && <dialog ref={dialog} id="release-notes" className="release-notes-dialog" aria-labelledby="release-notes-title"
+    {latest && <dialog ref={dialog} id="release-notes" className="info-dialog" aria-labelledby="release-notes-title"
       onCancel={(event) => {
         event.preventDefault();
         closeDialog(event.currentTarget);
       }}>
       <h2 ref={dialogTitle} id="release-notes-title" tabIndex={-1}>{copy.releaseNotes.title} v{latest.version}</h2>
-      <div className="release-notes-content">
+      <div className="info-dialog-content release-notes-content">
         {latest.notes ? <ReleaseNotesContent notes={latest.notes} /> : <p>{copy.releaseUnavailable}</p>}
       </div>
-      <div className="release-notes-actions">
+      <div className="info-dialog-actions">
         <Button label={copy.releaseNotes.close} type="button" variant="primary" className="save-button" onClick={() => closeDialog(dialog.current)} />
       </div>
     </dialog>}

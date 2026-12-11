@@ -6,13 +6,14 @@ import { HoldActionButton } from "./HoldActionButton.tsx";
 import { Icon } from "./Icons.tsx";
 import { LanguagePicker } from "./LanguagePicker.tsx";
 import { motion } from "./motion.ts";
-import { desktopNotificationPermission, requestDesktopNotificationPermission } from "./notifications.ts";
+import { desktopNotificationPermission, previewDesktopNotification, requestDesktopNotificationPermission } from "./notifications.ts";
 import { SelectMenu } from "./SelectMenu.tsx";
 import { parsePreferences } from "./storage.ts";
 import { useSwitchFeedback } from "./useSwitchFeedback.ts";
+import { isWeekStart, WEEK_STARTS } from "./week.ts";
 import {
-  DEFAULT_PREFERENCES, HOUR_FORMATS, isActivityYear, isHourFormat, isTimerMinutes,
-  MAX_CYCLE_SESSIONS, MAX_TIMER_MINUTES, sameTimerDurations, scaleBreakDurations, TIMER_DURATION_KEYS, type Preferences, type TimerDurations,
+  DEFAULT_PREFERENCES, formatDisplayName, HOUR_FORMATS, isActivityYear, isHourFormat, isTimerMinutes,
+  MAX_CYCLE_SESSIONS, MAX_DISPLAY_NAME_LENGTH, MAX_TIMER_MINUTES, sameTimerDurations, scaleBreakDurations, TIMER_DURATION_KEYS, type Preferences, type TimerDurations,
 } from "./timer.ts";
 import { messagesFor, type Messages } from "./i18n.ts";
 import {
@@ -23,6 +24,7 @@ import {
 
 type PlanningCopy = Messages["planning"];
 type SaveFeedback = "idle" | "saving" | "unconfirmed" | { savedAt: number; fading?: true };
+type NotificationPreview = "pending" | Awaited<ReturnType<typeof previewDesktopNotification>>;
 export type PreferenceAction = "planningYear" | "creditSystem" | "gradeSystem" | "savePreferences";
 
 interface Props {
@@ -112,11 +114,16 @@ export const SettingsPage = memo(function SettingsPage({ preferences, activityYe
   const form = useRef<HTMLFormElement>(null);
   const proportionFeedback = useSwitchFeedback();
   const soundFeedback = useSwitchFeedback();
+  const notificationFeedback = useSwitchFeedback();
   const savedProportions = useRef(preferences.durationProportions);
   const [durationProportions, setDurationProportions] = useState(preferences.durationProportions);
   const [sound, setSound] = useState(preferences.soundEnabled);
   const [notifications, setNotifications] = useState(preferences.notificationsEnabled);
   const [notificationPermission, setNotificationPermission] = useState(desktopNotificationPermission);
+  const [notificationPreview, setNotificationPreview] = useState<NotificationPreview | null>(null);
+  const previewAttempt = useRef(0);
+  const [autoStartBreaks, setAutoStartBreaks] = useState(preferences.autoStartBreaks);
+  const [autoStartFocus, setAutoStartFocus] = useState(preferences.autoStartFocus);
   const [theme, setTheme] = useState(preferences.theme);
   const [language, setLanguage] = useState(preferences.language);
   const [creditSystem, setCreditSystem] = useState(preferences.creditSystem);
@@ -124,11 +131,13 @@ export const SettingsPage = memo(function SettingsPage({ preferences, activityYe
   const [dateFormat, setDateFormat] = useState(preferences.dateFormat);
   const [hourFormat, setHourFormat] = useState(preferences.hourFormat);
   const [activityYear, setActivityYear] = useState(preferences.activityYear);
+  const [weekStart, setWeekStart] = useState(preferences.weekStart);
   const [planningYear, setPlanningYear] = useState(preferences.planningYear);
   const [soundUnavailable, setSoundUnavailable] = useState(false);
   const [monthSession, setMonthSession] = useState<ExamSession | null>(null);
   const [sessionMonthsDraft, setSessionMonthsDraft] = useState<Readonly<SessionMonths> | null>(null);
   const [saveFeedback, setSaveFeedback] = useState<SaveFeedback>("idle");
+  const [invalidNumber, setInvalidNumber] = useState<string | null>(null);
   const confirmation = typeof saveFeedback === "object" ? saveFeedback : null;
   const feedbackState = typeof saveFeedback === "object" ? "saved" : saveFeedback;
   const saving = feedbackState === "saving";
@@ -136,9 +145,33 @@ export const SettingsPage = memo(function SettingsPage({ preferences, activityYe
   const copy = messagesFor(preferences.language);
   const saveMessage = saving ? copy.preferencesSaving : feedbackState === "saved" ? copy.preferencesSaved
     : feedbackState === "unconfirmed" ? status : "";
+  const notificationStatus = notifications ? (
+    notificationPermission === "insecure" ? copy.notificationInsecure
+      : notificationPermission === "denied" ? copy.notificationBlocked
+      : notificationPermission === "unavailable" ? copy.notificationUnavailable
+      : notificationPermission === "default" ? copy.notificationPermissionHint
+      : notificationPreview ? copy.notificationPreviewStatus[notificationPreview] : ""
+  ) : "";
   const dismissMonths = useCallback(() => setMonthSession(null), []);
   const clearSaveFeedback = () => setSaveFeedback("idle");
-  const allowNotifications = async () => setNotificationPermission(await requestDesktopNotificationPermission());
+  const allowNotifications = async () => {
+    const permission = await requestDesktopNotificationPermission();
+    setNotificationPermission(permission);
+    return permission;
+  };
+  const clearNotificationPreview = useCallback(() => {
+    previewAttempt.current++;
+    setNotificationPreview(null);
+  }, []);
+  const previewNotification = async () => {
+    if (!notifications || disabled || notificationPreview === "pending") return;
+    const attempt = ++previewAttempt.current;
+    setNotificationPreview("pending");
+    const permission = await allowNotifications();
+    if (attempt !== previewAttempt.current) return;
+    const result = permission === "granted" ? await previewDesktopNotification(preferences.language) : null;
+    if (attempt === previewAttempt.current) setNotificationPreview(result);
+  };
 
   useEffect(() => {
     if (sameTimerDurations(savedProportions.current, preferences.durationProportions)) return;
@@ -147,6 +180,9 @@ export const SettingsPage = memo(function SettingsPage({ preferences, activityYe
   }, [preferences.durationProportions]);
   useEffect(() => setSound(preferences.soundEnabled), [preferences.soundEnabled]);
   useEffect(() => setNotifications(preferences.notificationsEnabled), [preferences.notificationsEnabled]);
+  useEffect(() => { if (!active || !notifications) clearNotificationPreview(); }, [active, notifications, clearNotificationPreview]);
+  useEffect(() => setAutoStartBreaks(preferences.autoStartBreaks), [preferences.autoStartBreaks]);
+  useEffect(() => setAutoStartFocus(preferences.autoStartFocus), [preferences.autoStartFocus]);
   useEffect(() => {
     if (!active) return;
     const sync = () => setNotificationPermission(desktopNotificationPermission());
@@ -161,6 +197,7 @@ export const SettingsPage = memo(function SettingsPage({ preferences, activityYe
   useEffect(() => setDateFormat(preferences.dateFormat), [preferences.dateFormat]);
   useEffect(() => setHourFormat(preferences.hourFormat), [preferences.hourFormat]);
   useEffect(() => setActivityYear(preferences.activityYear), [preferences.activityYear]);
+  useEffect(() => setWeekStart(preferences.weekStart), [preferences.weekStart]);
   useEffect(() => setPlanningYear(preferences.planningYear), [preferences.planningYear]);
   useEffect(() => { if (!active) dismissMonths(); }, [active, dismissMonths]);
   useEffect(() => {
@@ -177,6 +214,28 @@ export const SettingsPage = memo(function SettingsPage({ preferences, activityYe
       setSessionMonthsDraft(null);
     }
   }, [sessionMonths, sessionMonthsDraft]);
+
+  useEffect(() => {
+    if (!invalidNumber) return;
+    const input = form.current?.elements.namedItem(invalidNumber);
+    if (!(input instanceof HTMLInputElement) || !input.willValidate || input.validity.valid) setInvalidNumber(null);
+  }, [invalidNumber, disabled, durationProportions, preferences.focusMinutes, preferences.shortBreakMinutes,
+    preferences.longBreakMinutes, preferences.longBreakInterval]);
+
+  const showNumberError = (event: FormEvent<HTMLFormElement>) => {
+    const input = event.target;
+    if (!(input instanceof HTMLInputElement) || input.type !== "number") return;
+    event.preventDefault();
+    if (input !== event.currentTarget.querySelector('input[type="number"]:invalid')) return;
+    input.focus();
+    setInvalidNumber(input.name);
+  };
+
+  const numberErrorId = (name: string) => invalidNumber === name ? `settings-${name}-error` : undefined;
+  const numberError = (name: string, max: number) => {
+    const id = numberErrorId(name);
+    return id && <p className="settings-number-error" id={id} role="alert">{copy.timerWholeRange(max)}</p>;
+  };
 
   const updateBreakInputs = (focusMinutes: number, baseline: TimerDurations) => {
     if (!isTimerMinutes(focusMinutes)) return;
@@ -214,6 +273,7 @@ export const SettingsPage = memo(function SettingsPage({ preferences, activityYe
     setSaveFeedback("saving");
     const saved = await onSave(parsePreferences(JSON.stringify({
       ...preferences,
+      displayName: data.get("displayName"),
       focusMinutes: Number(data.get("focusMinutes")),
       // Linked breaks are calculated from Focus and the proportions.
       ...(!durationProportions && {
@@ -224,6 +284,8 @@ export const SettingsPage = memo(function SettingsPage({ preferences, activityYe
       durationProportions,
       soundEnabled: sound,
       notificationsEnabled: notifications,
+      autoStartBreaks,
+      autoStartFocus,
       theme,
       language,
       creditSystem,
@@ -231,6 +293,7 @@ export const SettingsPage = memo(function SettingsPage({ preferences, activityYe
       dateFormat,
       hourFormat,
       activityYear,
+      weekStart,
       planningYear,
     })), sessionMonthsDraft ?? undefined);
     setSaveFeedback(saved ? { savedAt: performance.now() } : "unconfirmed");
@@ -241,7 +304,8 @@ export const SettingsPage = memo(function SettingsPage({ preferences, activityYe
     const element = form.current;
     if (!element) return;
     clearSaveFeedback();
-    for (const key of [...TIMER_DURATION_KEYS, "longBreakInterval"] as const) {
+    setInvalidNumber(null);
+    for (const key of [...TIMER_DURATION_KEYS, "longBreakInterval", "displayName"] as const) {
       const input = element.elements.namedItem(key);
       if (input instanceof HTMLInputElement) {
         input.value = String(DEFAULT_PREFERENCES[key]);
@@ -250,6 +314,9 @@ export const SettingsPage = memo(function SettingsPage({ preferences, activityYe
     setDurationProportions(DEFAULT_PREFERENCES.durationProportions);
     setSound(DEFAULT_PREFERENCES.soundEnabled);
     setNotifications(DEFAULT_PREFERENCES.notificationsEnabled);
+    clearNotificationPreview();
+    setAutoStartBreaks(DEFAULT_PREFERENCES.autoStartBreaks);
+    setAutoStartFocus(DEFAULT_PREFERENCES.autoStartFocus);
     setTheme(DEFAULT_PREFERENCES.theme);
     setLanguage(DEFAULT_PREFERENCES.language);
     setCreditSystem(DEFAULT_PREFERENCES.creditSystem);
@@ -257,6 +324,7 @@ export const SettingsPage = memo(function SettingsPage({ preferences, activityYe
     setDateFormat(DEFAULT_PREFERENCES.dateFormat);
     setHourFormat(DEFAULT_PREFERENCES.hourFormat);
     setActivityYear(DEFAULT_PREFERENCES.activityYear);
+    setWeekStart(DEFAULT_PREFERENCES.weekStart);
     setPlanningYear(DEFAULT_PREFERENCES.planningYear);
     setSoundUnavailable(false);
     setSessionMonthsDraft(DEFAULT_SESSION_MONTHS);
@@ -268,7 +336,11 @@ export const SettingsPage = memo(function SettingsPage({ preferences, activityYe
         <header className="settings-header">
           <h2 id="settings-title">{copy.settingsLink}</h2>
         </header>
-        <form ref={form} onSubmit={submit} onInput={clearSaveFeedback}>
+        <form ref={form} onSubmit={submit} onInvalid={showNumberError} onInput={(event) => {
+          clearSaveFeedback();
+          const input = event.target;
+          if (input instanceof HTMLInputElement && input.name === invalidNumber && input.validity.valid) setInvalidNumber(null);
+        }}>
           <section className="settings-category" aria-labelledby="settings-general-title">
             <h3 id="settings-general-title">{copy.settingsGeneral}</h3>
             <div className="settings-select-row">
@@ -304,6 +376,12 @@ export const SettingsPage = memo(function SettingsPage({ preferences, activityYe
                   setLanguage(value);
                   clearSaveFeedback();
                 }} />
+              <label className="field settings-display-name">
+                <span>{copy.displayNameLabel}</span>
+                <input type="text" name="displayName" key={preferences.displayName} defaultValue={preferences.displayName}
+                  maxLength={MAX_DISPLAY_NAME_LENGTH} autoComplete="nickname" autoCapitalize="sentences" disabled={disabled}
+                  onBlur={(event) => { event.currentTarget.value = formatDisplayName(event.currentTarget.value); }} />
+              </label>
             </div>
           </section>
           <section className="settings-category" aria-labelledby="settings-pomodoro-title">
@@ -323,17 +401,21 @@ export const SettingsPage = memo(function SettingsPage({ preferences, activityYe
                   ] as const).map(([name, label]) => {
                     const locked = durationProportions !== null && name !== "focusMinutes";
                     return (
-                      <label className="field" key={name} {...proportionFeedback.lockedControlProps(locked && !disabled)}>
-                        <span>{label}</span>
-                        <span className="number-field">
-                          <input type="number" name={name} min="1" max={MAX_TIMER_MINUTES} step="1" required
-                            key={preferences[name]} defaultValue={preferences[name]} inputMode="numeric" disabled={locked}
-                            onChange={name === "focusMinutes" && durationProportions
-                              ? (event) => updateBreakInputs(event.currentTarget.valueAsNumber, durationProportions)
-                              : undefined} />
-                          <span aria-hidden="true">min</span>
-                        </span>
-                      </label>
+                      <div key={name}>
+                        <label className="field" {...proportionFeedback.lockedControlProps(locked && !disabled)}>
+                          <span>{label}</span>
+                          <span className="number-field">
+                            <input type="number" name={name} min="1" max={MAX_TIMER_MINUTES} step="1" required
+                              key={preferences[name]} defaultValue={preferences[name]} inputMode="numeric" disabled={locked}
+                              aria-invalid={invalidNumber === name || undefined} aria-describedby={numberErrorId(name)}
+                              onChange={name === "focusMinutes" && durationProportions
+                                ? (event) => updateBreakInputs(event.currentTarget.valueAsNumber, durationProportions)
+                                : undefined} />
+                            <span aria-hidden="true">min</span>
+                          </span>
+                        </label>
+                        {numberError(name, MAX_TIMER_MINUTES)}
+                      </div>
                     );
                   })}
                 </div>
@@ -341,13 +423,28 @@ export const SettingsPage = memo(function SettingsPage({ preferences, activityYe
                   <span>{copy.longBreakEvery}</span>
                   <span className="number-field">
                     <input type="number" name="longBreakInterval" min="1" max={MAX_CYCLE_SESSIONS} step="1" required
-                      key={preferences.longBreakInterval} defaultValue={preferences.longBreakInterval} inputMode="numeric" />
+                      key={preferences.longBreakInterval} defaultValue={preferences.longBreakInterval} inputMode="numeric"
+                      aria-invalid={invalidNumber === "longBreakInterval" || undefined} aria-describedby={numberErrorId("longBreakInterval")} />
                     <span aria-hidden="true">{copy.sessionsUnit}</span>
                   </span>
                 </label>
+                {numberError("longBreakInterval", MAX_CYCLE_SESSIONS)}
                 <p className="study-card-note duration-note">
                   <Icon name="info" width="16" height="16" />
                   <span>{copy.durationHint} <span id="timer-proportion-hint">{copy.keepTimeProportionHint}</span></span>
+                </p>
+                <div className="timer-autostart">
+                  <Switch label={copy.autoStartBreaks} value={autoStartBreaks} onChange={(value) => {
+                    setAutoStartBreaks(value);
+                    clearSaveFeedback();
+                  }} labelPosition="start" labelSpacing="spread" width="100%" aria-describedby="timer-autostart-alerts" />
+                  <Switch label={copy.autoStartFocus} value={autoStartFocus} onChange={(value) => {
+                    setAutoStartFocus(value);
+                    clearSaveFeedback();
+                  }} labelPosition="start" labelSpacing="spread" width="100%" aria-describedby="timer-autostart-alerts" />
+                </div>
+                <p className="study-card-note" id="timer-autostart-alerts">
+                  <Icon name="info" width="16" height="16" /><span>{copy.autoStartAlerts}</span>
                 </p>
               </fieldset>
               <div className="settings-pomodoro-alerts">
@@ -375,26 +472,34 @@ export const SettingsPage = memo(function SettingsPage({ preferences, activityYe
                 </fieldset>
                 <fieldset className="settings-fieldset" disabled={disabled}>
                   <legend>{copy.notificationLegend}</legend>
-                  <div className="notification-setting">
+                  <div ref={notificationFeedback.ref} className="notification-setting">
                     <Switch label={copy.notificationLabel} value={notifications} onChange={(value) => {
+                      notificationFeedback.cancel();
+                      clearNotificationPreview();
                       setNotifications(value);
                       clearSaveFeedback();
                       if (value) void allowNotifications();
                     }}
                       labelPosition="start" labelSpacing="spread" width="100%" aria-describedby="notification-hint" />
-                    {notifications && notificationPermission === "default" && (
-                      <Button label={copy.notificationAllow} type="button" variant="secondary" size="sm"
-                        className="settings-secondary-action notification-allow" onClick={allowNotifications} />
-                    )}
+                    <div className="notification-actions">
+                      <div className="notification-preview" {...notificationFeedback.lockedControlProps(!notifications && !disabled)}>
+                        <Button label={copy.notificationPreview} type="button" variant="secondary" size="sm"
+                          isDisabled={disabled || !notifications || notificationPreview === "pending"}
+                          className="settings-secondary-action" icon={<Icon name="display" width="16" height="16" />} onClick={previewNotification} />
+                      </div>
+                      {notifications && notificationPermission === "default" && notificationPreview !== "pending" && (
+                        <Button label={copy.notificationAllow} type="button" variant="secondary" size="sm"
+                          className="settings-secondary-action" onClick={() => {
+                            clearNotificationPreview();
+                            void allowNotifications();
+                          }} />
+                      )}
+                    </div>
                     <p className="study-card-note" id="notification-hint">
                       <Icon name="info" width="16" height="16" />
                       <span>{copy.notificationHint}</span>
                     </p>
-                    {notifications && (notificationPermission === "denied" || notificationPermission === "unavailable") && (
-                      <p className="field-hint" role="status">
-                        {notificationPermission === "denied" ? copy.notificationBlocked : copy.notificationUnavailable}
-                      </p>
-                    )}
+                    <p className="field-hint" role="status">{notificationStatus}</p>
                   </div>
                 </fieldset>
               </div>
@@ -412,6 +517,12 @@ export const SettingsPage = memo(function SettingsPage({ preferences, activityYe
                   const year = Number(value);
                   if (value === "current") setActivityYear(null);
                   else if (isActivityYear(year)) setActivityYear(year);
+                  clearSaveFeedback();
+                }} />
+              <SelectMenu label={copy.weekStartLabel} icon="calendar" isLabelHidden={false} isDisabled={disabled} value={weekStart}
+                options={WEEK_STARTS.map((value) => ({ value, label: copy.weekStarts[value] }))} onChange={(value) => {
+                  if (!isWeekStart(value)) return;
+                  setWeekStart(value);
                   clearSaveFeedback();
                 }} />
             </div>
@@ -434,7 +545,7 @@ export const SettingsPage = memo(function SettingsPage({ preferences, activityYe
                 }} />
               <SelectMenu label={copy.planning.creditSystem} icon="graduation-cap" className="planning-credit-setting"
                 isLabelHidden={false} isDisabled={disabled} value={creditSystem}
-                options={CREDIT_SYSTEMS.map((system) => ({ value: system, label: system }))}
+                options={CREDIT_SYSTEMS.map((system) => ({ value: system, label: copy.planning.creditSystemNames[system] }))}
                 onChange={(value) => {
                   if (isCreditSystem(value)) {
                     setCreditSystem(value);

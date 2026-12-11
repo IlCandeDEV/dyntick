@@ -1,5 +1,6 @@
 import { smoothTrendPath } from "./chart.ts";
 import { FIRST_ACTIVITY_YEAR, isActivityYear, type CompletedBreak, type FocusCompletion } from "./timer.ts";
+import { DEFAULT_WEEK_START, weekdayIndex, type WeekStart } from "./week.ts";
 
 export const ACTIVITY_KEY = "dyntick.activity.v1";
 export const ACTIVITY_MINUTE_LEVELS = [0, 1, 25, 50, 100] as const;
@@ -104,6 +105,17 @@ export function activityDays(activity: StudyActivity): Record<string, ActivityDa
   return days;
 }
 
+export function weekFocusMinutes(days: Record<string, ActivityDay>, today: string, weekStart: WeekStart = DEFAULT_WEEK_START): number {
+  const date = new Date(`${today}T12:00:00`);
+  date.setDate(date.getDate() - weekdayIndex(date.getDay(), weekStart));
+  let total = 0;
+  for (let index = 0; index < 7; index++) {
+    total += days[localDayKey(date)]?.minutes ?? 0;
+    date.setDate(date.getDate() + 1);
+  }
+  return total;
+}
+
 export function currentStudyStreak(days: Record<string, ActivityDay>, today: string): number {
   // The keys already represent local days. Advance the date labels in UTC to avoid clock changes.
   const date = new Date(`${today}T00:00:00Z`);
@@ -157,11 +169,11 @@ export function bestStudyDay(days: Record<string, ActivityDay>, today: string, y
   return best;
 }
 
-export function calendarMonths(year: number) {
+export function calendarMonths(year: number, weekStart: WeekStart = DEFAULT_WEEK_START) {
   return Array.from({ length: 12 }, (_, month) => {
     const first = new Date(year, month, 1, 12);
     const length = new Date(year, month + 1, 0, 12).getDate();
-    const startRow = (first.getDay() + 6) % 7;
+    const startRow = weekdayIndex(first.getDay(), weekStart);
     const dates = Array.from({ length }, (_, index) => new Date(year, month, index + 1, 12));
     return { first, startRow, dates };
   });

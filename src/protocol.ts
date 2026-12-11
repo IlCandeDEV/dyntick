@@ -17,6 +17,13 @@ export interface Snapshot {
   sessionMonths: SessionMonths;
 }
 
+export const SYNC_REVISION_HEADER = "X-Dyntick-Revision";
+export const SYNC_TIME_HEADER = "X-Dyntick-Server-Now";
+
+export function snapshotVersion(instanceId: string, revision: number): string {
+  return `${instanceId}:${revision}`;
+}
+
 export type Action =
   | { type: "start" | "pause" | "reset" }
   | { type: "mode"; mode: Mode }

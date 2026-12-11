@@ -39,6 +39,17 @@ test("invalid or missing preferences recover safely with field-level defaults", 
   deepEqual(result, { ...preferences, shortBreakMinutes: 8 });
 });
 
+test("missing grade preferences default by credit system and saved choices take precedence", () => {
+  equal(parsePreferences(null).gradeSystem, "outOf30");
+  equal(parsePreferences('{"creditSystem":"CFU"}').gradeSystem, "outOf30");
+  equal(parsePreferences('{"creditSystem":"ECTS"}').gradeSystem, "free");
+  equal(parsePreferences('{"creditSystem":"CATS"}').gradeSystem, "free");
+  const us = parsePreferences('{"creditSystem":"US","gradeSystem":"letter"}');
+  equal(us.creditSystem, "US");
+  equal(us.gradeSystem, "letter");
+  equal(parsePreferences('{"creditSystem":"CFU","gradeSystem":"free"}').gradeSystem, "free");
+});
+
 test("cycles allow up to six sessions and migrate larger saved values without losing other preferences", () => {
   const custom = { ...preferences, focusMinutes: 45, language: "it" as const, theme: "dark" as const, soundEnabled: false };
   for (const count of [1, 4, 6, 7, 12]) {

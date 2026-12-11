@@ -1,4 +1,5 @@
-import { isCreditSystem, isDateFormat, isGradeSystem, isPlanningYear } from "./planning.ts";
+import { defaultGradeSystem, isCreditSystem, isDateFormat, isGradeSystem, isPlanningYear } from "./planning.ts";
+import { isWeekStart } from "./week.ts";
 import {
   createTimer,
   DEFAULT_PREFERENCES,
@@ -9,6 +10,7 @@ import {
   isTimerMinutes,
   MAX_CYCLE_SESSIONS,
   MODES,
+  parseDisplayName,
   scaleBreakDurations,
   settleTimer,
   TIMER_DURATION_KEYS,
@@ -41,6 +43,7 @@ export function parsePreferences(raw: string | null): Preferences {
   try {
     const value: unknown = raw ? JSON.parse(raw) : null;
     if (!record(value)) return defaults;
+    defaults.displayName = parseDisplayName(value.displayName) ?? DEFAULT_PREFERENCES.displayName;
     for (const key of TIMER_DURATION_KEYS) {
       const minutes = value[key];
       if (isTimerMinutes(minutes)) defaults[key] = minutes;
@@ -55,15 +58,18 @@ export function parsePreferences(raw: string | null): Preferences {
     }
     if (typeof value.soundEnabled === "boolean") defaults.soundEnabled = value.soundEnabled;
     if (typeof value.notificationsEnabled === "boolean") defaults.notificationsEnabled = value.notificationsEnabled;
+    if (typeof value.autoStartBreaks === "boolean") defaults.autoStartBreaks = value.autoStartBreaks;
+    if (typeof value.autoStartFocus === "boolean") defaults.autoStartFocus = value.autoStartFocus;
     if (value.theme === "system" || value.theme === "light" || value.theme === "dark") {
       defaults.theme = value.theme;
     }
     if (isLanguage(value.language)) defaults.language = value.language;
     if (isCreditSystem(value.creditSystem)) defaults.creditSystem = value.creditSystem;
-    if (isGradeSystem(value.gradeSystem)) defaults.gradeSystem = value.gradeSystem;
+    defaults.gradeSystem = isGradeSystem(value.gradeSystem) ? value.gradeSystem : defaultGradeSystem(defaults.creditSystem);
     if (isDateFormat(value.dateFormat)) defaults.dateFormat = value.dateFormat;
     if (isHourFormat(value.hourFormat)) defaults.hourFormat = value.hourFormat;
     if (isActivityYear(value.activityYear)) defaults.activityYear = value.activityYear;
+    if (isWeekStart(value.weekStart)) defaults.weekStart = value.weekStart;
     if (isPlanningYear(value.planningYear)) defaults.planningYear = value.planningYear;
   } catch { /* A damaged or older preference file must not prevent opening the app. */ }
   return defaults;
@@ -115,6 +121,7 @@ export function parseTimer(raw: string | null, preferences: Preferences, now: nu
       completedFocuses: value.completedFocuses,
       ...(completedBreaks && { completedBreaks }),
       completionId: value.completionId,
+      ...(MODES.includes(value.lastCompletedMode as TimerState["mode"]) && { lastCompletedMode: value.lastCompletedMode as TimerState["mode"] }),
       focusSessionId,
       lastFocusCompletion,
     }, now);

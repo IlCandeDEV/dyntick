@@ -2,8 +2,9 @@ import { readFileSync, realpathSync, statSync } from "node:fs";
 import { extname, relative, resolve } from "node:path";
 import { parseActivity } from "../src/activity.ts";
 import { EXAM_MONTHS, EXAM_SESSIONS, isCreditSystem, isDateFormat, isExamDate, isExamMonth, isExamSession, isGradeSystem, isPlanningYear, MAX_EXAM_CREDITS, MAX_EXAM_GRADE_LENGTH, MAX_EXAM_NAME_LENGTH, type ExamSession } from "../src/planning.ts";
-import type { Action } from "../src/protocol.ts";
-import { isActivityYear, isHourFormat, isLanguage, isTimerDurations, isTimerMinutes, MAX_CYCLE_SESSIONS, MODES, type Preferences } from "../src/timer.ts";
+import { SYNC_REVISION_HEADER, SYNC_TIME_HEADER, type Action } from "../src/protocol.ts";
+import { isActivityYear, isHourFormat, isLanguage, isTimerDurations, isTimerMinutes, MAX_CYCLE_SESSIONS, MODES, parseDisplayName, type Preferences } from "../src/timer.ts";
+import { isWeekStart } from "../src/week.ts";
 import { StateConflict, StudyDatabase } from "./db.ts";
 import { createLatestReleaseLookup, type ReleaseFetch } from "./releases.ts";
 
@@ -116,6 +117,12 @@ function actionFrom(value: unknown): Action {
       ...("grade" in value.patch ? { grade: examGrade(value.patch.grade) } : {}),
     } };
   }
+  if (value.type === "exam.reorder") {
+    only(value, ["type", "id", "beforeId"]);
+    id(value.id);
+    if (value.beforeId !== null) id(value.beforeId);
+    return { type: value.type, id: value.id, beforeId: value.beforeId };
+  }
   if (value.type === "exam.delete") {
     only(value, ["type", "id"]);
     id(value.id);
@@ -130,11 +137,18 @@ function actionFrom(value: unknown): Action {
   if (value.type === "preferences" && object(value.patch)) {
     only(value, ["type", "patch", "sessionMonths"]);
     const patch = value.patch;
-    only(patch, ["focusMinutes", "shortBreakMinutes", "longBreakMinutes", "longBreakInterval", "soundEnabled", "notificationsEnabled", "theme",
-      "language", "creditSystem", "gradeSystem", "dateFormat", "hourFormat", "activityYear", "planningYear", "durationProportions"]);
+    only(patch, ["focusMinutes", "shortBreakMinutes", "longBreakMinutes", "longBreakInterval", "soundEnabled", "notificationsEnabled",
+      "autoStartBreaks", "autoStartFocus", "theme", "language", "creditSystem", "gradeSystem", "dateFormat", "hourFormat",
+      "activityYear", "weekStart", "planningYear", "durationProportions", "displayName"]);
     for (const [key, next] of Object.entries(patch)) {
+      if (key === "displayName") {
+        const name = parseDisplayName(next);
+        if (name === null) throw new HttpError(400, "invalid_preferences");
+        patch.displayName = name;
+        continue;
+      }
       const valid = key === "longBreakInterval" ? integer(next, 1, MAX_CYCLE_SESSIONS)
-        : key === "soundEnabled" || key === "notificationsEnabled" ? typeof next === "boolean"
+        : key === "soundEnabled" || key === "notificationsEnabled" || key === "autoStartBreaks" || key === "autoStartFocus" ? typeof next === "boolean"
         : key === "theme" ? next === "system" || next === "light" || next === "dark"
         : key === "language" ? isLanguage(next)
         : key === "creditSystem" ? isCreditSystem(next)
@@ -142,6 +156,7 @@ function actionFrom(value: unknown): Action {
         : key === "dateFormat" ? isDateFormat(next)
         : key === "hourFormat" ? isHourFormat(next)
         : key === "activityYear" ? next === null || isActivityYear(next)
+        : key === "weekStart" ? isWeekStart(next)
         : key === "planningYear" ? next === null || isPlanningYear(next)
         : key === "durationProportions" ? next === null || isTimerDurations(next)
         : isTimerMinutes(next);
@@ -228,7 +243,12 @@ export function createApplication(options: ApplicationOptions) {
         }
         if (url.pathname === "/api/state") {
           if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405, { Allow: "GET" });
-          return json(database.read());
+          const state = database.read(request.headers.get(SYNC_REVISION_HEADER));
+          if ("schemaVersion" in state) return json(state);
+          return new Response(null, {
+            status: 204,
+            headers: { ...SECURITY_HEADERS, "Cache-Control": "no-store", [SYNC_TIME_HEADER]: String(state.serverNow) },
+          });
         }
         if (url.pathname === "/api/latest-release") {
           if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405, { Allow: "GET" });

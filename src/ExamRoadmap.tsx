@@ -1,9 +1,10 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import { ExamEditor, type ExamEditorOptions } from "./ExamEditor.tsx";
 import { Icon } from "./Icons.tsx";
 import type { Messages } from "./i18n.ts";
 import { adjacentExamMonth, examCalendarWeeks, examRoadmap, formatExamDate, type Exam } from "./planning.ts";
+import { orderedWeekdays } from "./week.ts";
 
 function ExamList({ exams, copy, disabled, onEdit, onHoverExam, onFocusExam }: {
   exams: readonly Exam[];
@@ -34,13 +35,14 @@ function ExamList({ exams, copy, disabled, onEdit, onHoverExam, onFocusExam }: {
   </ul>;
 }
 
-export function ExamRoadmap({ exams, active, today, dateFormat, messages, disabled, ...editorOptions }: ExamEditorOptions & {
+export function ExamRoadmap({ exams, active, today, dateFormat, messages, disabled, weekStart, ...editorOptions }: ExamEditorOptions & {
   exams: readonly Exam[];
   active: boolean;
 }) {
   const copy = messages.examRoadmap;
   const byMonth = useMemo(() => examRoadmap(exams), [exams]);
   const [pickedMonth, setPickedMonth] = useState<string | null>(null);
+  const [pendingMonth, setPendingMonth] = useState<string | null>(null);
   const [pickedDay, setPickedDay] = useState<string | null>(null);
   const [hoveredExam, setHoveredExam] = useState<string | null>(null);
   const [focusedExam, setFocusedExam] = useState<string | null>(null);
@@ -48,16 +50,20 @@ export function ExamRoadmap({ exams, active, today, dateFormat, messages, disabl
   const editTrigger = useRef<HTMLButtonElement>(null);
   const agendaHeading = useRef<HTMLHeadingElement>(null);
   const agendaScroll = useRef<HTMLDivElement>(null);
+  const agendaDates = useRef<HTMLOListElement>(null);
+  const agendaLine = useRef<HTMLSpanElement>(null);
   const currentMonth = today.slice(0, 7);
   const month = pickedMonth ?? currentMonth;
-  const weeks = useMemo(() => examCalendarWeeks(month), [month]);
-  const previous = adjacentExamMonth(month, -1);
-  const next = adjacentExamMonth(month, 1);
+  const changingMonth = pendingMonth !== null;
+  const weeks = useMemo(() => examCalendarWeeks(month, weekStart), [month, weekStart]);
+  const previous = adjacentExamMonth(pendingMonth ?? month, -1);
+  const next = adjacentExamMonth(pendingMonth ?? month, 1);
   const days = byMonth.get(month);
   const day = pickedDay && days?.has(pickedDay) ? pickedDay : null;
   const agenda = useMemo(() => [...(days?.entries() ?? [])]
     .sort(([left], [right]) => left.localeCompare(right))
     .filter(([date]) => !day || date === day), [days, day]);
+  const showAgendaLine = agenda.length > 1;
   const previewExam = hoveredExam ?? focusedExam;
   const highlightedDay = previewExam && !editing
     ? agenda.find(([, entries]) => entries.some((exam) => exam.id === previewExam))?.[0]
@@ -68,10 +74,15 @@ export function ExamRoadmap({ exams, active, today, dateFormat, messages, disabl
   }), [messages.locale]);
   const monthName = monthLabel.format(new Date(`${month}-01T00:00:00Z`));
   const fullDate = (date: string) => dayLabel.format(new Date(`${date}T00:00:00Z`));
-  const chooseMonth = (value: string | null) => {
-    if (value === null) return;
+  const showMonth = useCallback((value: string) => {
+    setPendingMonth(null);
     setPickedMonth(value === currentMonth ? null : value);
     setPickedDay(null);
+  }, [currentMonth]);
+  const chooseMonth = (value: string | null) => {
+    if (value === null) return;
+    if (value === month) showMonth(value);
+    else setPendingMonth(value);
   };
   const editExam = (exam: Exam, trigger: HTMLButtonElement) => {
     editTrigger.current = trigger;
@@ -102,6 +113,36 @@ export function ExamRoadmap({ exams, active, today, dateFormat, messages, disabl
     setFocusedExam(null);
   }, [month, day]);
 
+  useLayoutEffect(() => {
+    if (!pendingMonth) return;
+    const exit = active ? agendaScroll.current?.getAnimations() : undefined;
+    if (!exit?.length) {
+      showMonth(pendingMonth);
+      return;
+    }
+    // Let rapid clicks replace the destination while the current agenda exits.
+    let superseded = false;
+    void Promise.allSettled(exit.map((animation) => animation.finished)).then(() => {
+      if (!superseded) showMonth(pendingMonth);
+    });
+    return () => { superseded = true; };
+  }, [active, pendingMonth, showMonth]);
+
+  useLayoutEffect(() => {
+    const dates = agendaDates.current;
+    const line = agendaLine.current;
+    if (!active || !showAgendaLine || !dates || !line) return;
+    const measure = () => {
+      const first = dates.firstElementChild as HTMLLIElement;
+      const last = dates.lastElementChild as HTMLLIElement;
+      line.style.setProperty("--agenda-line-length", `${last.offsetTop - first.offsetTop}px`);
+    };
+    measure();
+    const resize = new ResizeObserver(measure);
+    resize.observe(dates);
+    return () => resize.disconnect();
+  }, [active, agenda, month, showAgendaLine]);
+
   return (
     <section className="exam-roadmap" aria-labelledby="exam-roadmap-title">
       <header className="exam-roadmap-header">
@@ -116,12 +157,12 @@ export function ExamRoadmap({ exams, active, today, dateFormat, messages, disabl
             className="secondary-icon-button" icon={<Icon name="chevron" />} onClick={() => chooseMonth(next)} />
         </div>
       </header>
-      <div className="exam-roadmap-layout">
+      <div className="exam-roadmap-layout" inert={changingMonth}>
         <div className="exam-roadmap-grid">
           <table>
             <caption className="sr-only">{monthName}</caption>
             <thead>
-              <tr>{messages.activityWeekdays.map((weekday) => <th key={weekday} scope="col">{weekday}</th>)}</tr>
+              <tr>{orderedWeekdays(messages.activityWeekdays, weekStart).map((weekday) => <th key={weekday} scope="col">{weekday}</th>)}</tr>
             </thead>
             <tbody>
               {weeks.map((week, row) => <tr key={row}>
@@ -162,10 +203,12 @@ export function ExamRoadmap({ exams, active, today, dateFormat, messages, disabl
               {copy.showMonth}
             </button>}
           </header>
-          <div className="exam-roadmap-agenda-scroll" ref={agendaScroll} role="group" aria-labelledby="exam-roadmap-agenda-title" tabIndex={0}>
+          <div className="exam-roadmap-agenda-scroll" ref={agendaScroll} role="group" aria-labelledby="exam-roadmap-agenda-title" tabIndex={0}
+            data-leaving={changingMonth || undefined}>
+            <span className="exam-roadmap-agenda-line" ref={agendaLine} data-visible={showAgendaLine && !changingMonth || undefined} aria-hidden="true" />
             <div key={day ?? month} className="exam-roadmap-agenda-content" data-full-month={!day || undefined}>
               {agenda.length ? (
-                <ol className="exam-roadmap-dates" role="list">
+                <ol className="exam-roadmap-dates" ref={agendaDates} role="list">
                   {agenda.map(([date, entries]) => <li key={date}>
                     <time dateTime={date} title={fullDate(date)}>{formatExamDate(date, dateFormat)}</time>
                     {entries.length > 1 && <p className="exam-date-warning">{copy.sharedDate}</p>}
@@ -181,7 +224,7 @@ export function ExamRoadmap({ exams, active, today, dateFormat, messages, disabl
       <p className="study-card-note"><Icon name="info" width="16" height="16" /><span>{copy.planningNote}</span></p>
       {active && editing && <ExamEditor key={editing.id} editor={{ exam: editing, creating: false }}
         exams={exams} currentExam={exams.find((exam) => exam.id === editing.id)} today={today} dateFormat={dateFormat}
-        messages={messages} disabled={disabled} {...editorOptions} onDismiss={dismissEditor} />}
+        messages={messages} disabled={disabled} weekStart={weekStart} {...editorOptions} onDismiss={dismissEditor} />}
     </section>
   );
 }

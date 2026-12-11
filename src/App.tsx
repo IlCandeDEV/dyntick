@@ -4,15 +4,17 @@ import { Theme } from "@astryxdesign/core/theme";
 import { neutralTheme } from "@astryxdesign/theme-neutral/built";
 import { brandFaviconHref, BrandMark, Icon } from "./Icons.tsx";
 import { HoldActionButton } from "./HoldActionButton.tsx";
-import { SettingsPage, type PreferenceAction } from "./SettingsPage.tsx";
+import { ActivityHistory } from "./ActivityHistory.tsx";
 import { PlanningPage } from "./PlanningPage.tsx";
+import { SettingsPage, type PreferenceAction } from "./SettingsPage.tsx";
 import { DashboardPage } from "./DashboardPage.tsx";
 import { CycleMap } from "./CycleMap.tsx";
 import { SiteFooter } from "./SiteFooter.tsx";
+import { closeDialog, openDialog } from "./dialogMotion.ts";
 import { ACTIVITY_DEMO_HASH, pageFromHash, STREAK_CARD_ID, STUDY_PAGES, StudyPages, type PageDirection, type StudyPage } from "./StudyPages.tsx";
 import { usePomodoro } from "./usePomodoro.ts";
+import { useTimerFullScreen } from "./useTimerFullScreen.ts";
 import { messagesFor } from "./i18n.ts";
-import { ActivityHistory, weekFocusMinutes } from "./ActivityHistory.tsx";
 import { ActivityDemoPanel } from "./ActivityDemoPanel.tsx";
 import { OnboardingDialog, ONBOARDING_PAGES, type OnboardingPage } from "./OnboardingDialog.tsx";
 import { isSettingsTourStep, OnboardingGuide, ONBOARDING_CONTROLS, SETTINGS_TOUR_STEPS, type OnboardingStep } from "./OnboardingGuide.tsx";
@@ -20,7 +22,7 @@ import { GettingStarted } from "./GettingStarted.tsx";
 import { browserStorage, ONBOARDING_SEEN_KEY, readStorage } from "./storage.ts";
 import { readSampleActivitySettings, sampleActivityHistory, writeSampleActivitySettings, type SampleActivitySettings, type SamplePreset } from "./sampleActivity.ts";
 import { applySampleExamAction, createSampleExams, readSampleExams, sampleExamCount, sampleExamsForGradeSystem, writeSampleExams } from "./sampleExams.ts";
-import { activityCalendarYears, activityDays, localDayKey } from "./activity.ts";
+import { activityCalendarYears, activityDays, localDayKey, weekFocusMinutes } from "./activity.ts";
 import { academicYearAt, examMonthLabels, FIRST_ACADEMIC_YEAR, planningAcademicYears, type ExamAction } from "./planning.ts";
 import { formatTime, MODES, nextMode, remainingAt, type TimerState } from "./timer.ts";
 import { createKeyboardScroll, isPageScrollKey } from "./keyboardScroll.ts";
@@ -75,32 +77,37 @@ function TimerFace({ timer, getNow, active, time }: {
 
     const reducedMotion = matchMedia(REDUCED_MOTION_QUERY);
     let frame = 0;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
     let deadline = 0;
-    let lastDraw = 0;
+    const stop = () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timeout);
+    };
     const tick = () => {
-      const timestamp = performance.now();
-      const remaining = deadline - timestamp;
-      if (!reducedMotion.matches || timestamp - lastDraw >= motion.reducedDialFrameInterval || remaining <= 0) {
-        draw(remaining);
-        lastDraw = timestamp;
-      }
-      if (remaining > 0) frame = requestAnimationFrame(tick);
+      const remaining = deadline - performance.now();
+      draw(remaining);
+      if (remaining <= 0) return;
+      if (reducedMotion.matches) timeout = setTimeout(tick, Math.min(remaining, motion.reducedDialFrameInterval));
+      else frame = requestAnimationFrame(tick);
     };
     const sync = () => {
-      cancelAnimationFrame(frame);
+      stop();
       if (document.hidden) return;
       // Anchor this run to the server deadline without retargeting it on each poll.
-      lastDraw = performance.now();
-      const remaining = endAt - getNow();
-      deadline = lastDraw + remaining;
-      draw(remaining);
-      if (remaining > 0) frame = requestAnimationFrame(tick);
+      deadline = performance.now() + endAt - getNow();
+      tick();
+    };
+    const adjustMotion = () => {
+      stop();
+      if (!document.hidden) tick();
     };
     sync();
     document.addEventListener("visibilitychange", sync);
+    reducedMotion.addEventListener("change", adjustMotion);
     return () => {
-      cancelAnimationFrame(frame);
+      stop();
       document.removeEventListener("visibilitychange", sync);
+      reducedMotion.removeEventListener("change", adjustMotion);
     };
   }, [active, durationMs, endAt, getNow, remainingMs]);
 
@@ -143,6 +150,8 @@ function TimerFace({ timer, getNow, active, time }: {
 
 export function App() {
   const pomodoro = usePomodoro();
+  const syncDialog = useRef<HTMLDialogElement>(null);
+  const syncDialogTitle = useRef<HTMLHeadingElement>(null);
   const { timer, preferences, now, getNow, savePreferences, primaryAction, reset, controlsDisabled } = pomodoro;
   const [{ page: activePage, direction, activityDemo }, setNavigation] = useState<{
     page: StudyPage; direction: PageDirection | null; activityDemo: boolean;
@@ -164,6 +173,7 @@ export function App() {
   const examGradeSystem = sampleExamsEnabled ? sampleExamSettings.gradeSystem : preferences.gradeSystem;
   const { enabled: sampleEnabled } = sampleSettings;
   const visiblePage = activityDemo ? null : activePage;
+  const timerFullScreen = useTimerFullScreen(visiblePage === "pomodoro");
   const tourStep = activityDemo ? undefined : tour?.steps[tour.index];
   const tourPage = isSettingsTourStep(tourStep) ? "settings" : tourStep;
   const tourOpened = Boolean(tour?.opened && visiblePage === tourPage);
@@ -205,16 +215,16 @@ export function App() {
   const todayActivity = studyDays[studyToday] ?? { sessions: 0, minutes: 0 };
   const streakEarnedToday = todayActivity.sessions > 0;
   const cycleCount = Math.floor(todayActivity.sessions / preferences.longBreakInterval);
-  const weekMinutes = useMemo(() => weekFocusMinutes(studyDays, studyToday), [studyDays, studyToday]);
+  const weekMinutes = useMemo(() => weekFocusMinutes(studyDays, studyToday, preferences.weekStart), [studyDays, studyToday, preferences.weekStart]);
   const activityActive = visiblePage === "activity";
   const maxBreakMinutes = sample ? 5 : Math.max(preferences.shortBreakMinutes, preferences.longBreakMinutes);
   const activityPage = useMemo(() => (
     <ActivityHistory key={sampleEnabled ? "sample" : "live"} active={activityActive} activity={studyActivity}
       days={studyDays} today={studyToday} yearChoices={studyYears}
       cycleBreaks={studyBreaks} maxBreakMinutes={maxBreakMinutes}
-      preferredYear={studyPreferredYear} dateFormat={preferences.dateFormat} hourFormat={preferences.hourFormat} copy={copy} />
+      preferredYear={studyPreferredYear} dateFormat={preferences.dateFormat} hourFormat={preferences.hourFormat} weekStart={preferences.weekStart} copy={copy} />
   ), [sampleEnabled, activityActive, studyActivity, studyBreaks, studyDays, studyToday, studyYears, maxBreakMinutes,
-    studyPreferredYear, preferences.dateFormat, preferences.hourFormat, copy]);
+    studyPreferredYear, preferences.dateFormat, preferences.hourFormat, preferences.weekStart, copy]);
   const date = headingDateFormat.format(now);
 
   const changeSampleSettings = useCallback((settings: SampleActivitySettings) => {
@@ -280,10 +290,10 @@ export function App() {
   }, []);
 
   const selectPage = useCallback((page: StudyPage) => {
-    if (page === activePage && !activityDemo) return;
+    if (page === pageFromHash() && location.hash !== ACTIVITY_DEMO_HASH) return;
     history.pushState(null, "", `#${page}`);
     navigateTo(page);
-  }, [activePage, activityDemo, navigateTo]);
+  }, [navigateTo]);
 
   const saveOnboarding = (status: "started" | "seen") => {
     setOnboarding(status);
@@ -359,7 +369,7 @@ export function App() {
         keyboardScroll?.stop();
         return;
       }
-      if (event.defaultPrevented || event.isComposing) return;
+      if (event.defaultPrevented || event.isComposing || timerFullScreen.fullScreen) return;
       if (event.shiftKey && event.key.startsWith("Arrow")) return;
       if (document.querySelector("dialog[open]")) return;
       const target = event.target;
@@ -402,7 +412,7 @@ export function App() {
       controller.abort();
       keyboardScroll?.stop();
     };
-  }, [activePage, selectPage]);
+  }, [activePage, selectPage, timerFullScreen.fullScreen]);
 
   useEffect(() => {
     // Keep legacy activity links usable without scrolling to a hidden panel.
@@ -425,23 +435,20 @@ export function App() {
   }, [navigateTo]);
 
   useLayoutEffect(() => {
-    if (activityDemo) {
-      document.getElementById("activity-demo-title")?.focus({ preventScroll: true });
-      window.scrollTo({ top: 0, behavior: "instant" });
-      return;
-    }
-    if (activePage !== "activity" || location.hash !== `#${STREAK_CARD_ID}`) return;
-    const card = document.getElementById(STREAK_CARD_ID);
-    card?.focus({ preventScroll: true });
-    card?.scrollIntoView({ block: "start" });
-  }, [activePage, activityDemo]);
+    if (!activityDemo) return;
+    document.getElementById("activity-demo-title")?.focus({ preventScroll: true });
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }, [activityDemo]);
 
   useEffect(() => {
     document.documentElement.lang = preferences.language;
     document.querySelector('meta[name="description"]')?.setAttribute("content", copy.description);
+  }, [copy.description, preferences.language]);
+
+  useEffect(() => {
     const pageTitle = activityDemo ? copy.activityDemo.title : activePage === "pomodoro" ? copy.modeLabels[timer.mode] : tabs[activePage].label;
     document.title = `${isRunning || timer.status === "paused" || completed ? `${time} · ` : ""}${pageTitle} · Dyntick`;
-  }, [time, timer.mode, timer.status, isRunning, completed, copy, preferences.language, activePage, activityDemo]);
+  }, [time, timer.mode, timer.status, isRunning, completed, copy, activePage, activityDemo]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -524,16 +531,19 @@ export function App() {
             onClickCapture={tourOpened && !waitingForPreferenceAction ? (event) => acknowledgeTourControl(event.target) : undefined}
             onFocusCapture={tourOpened && tourStep === "settings" ? (event) => acknowledgeTourControl(event.target) : undefined}>
             <header className="page-heading">
-              <h1>{copy.heading}</h1>
+              <h1>{preferences.displayName ? copy.personalizedHeading(preferences.displayName) : copy.heading}</h1>
               <p className="heading-date">{date}</p>
               <p className="welcome-subtitle">{copy.subheading}</p>
-              <div className="sync-status" data-testid="sync-status" data-sync-state={syncState} role="status" aria-atomic="true">
-                <span className="sync-badge">
-                  <Icon name={synced ? "check" : syncFailed ? "close" : "repeat"} width="15" height="15" />
-                  {synced ? copy.syncSynced : copy.syncUnsynced}
-                </span>
-                {syncMessage && <span className="sr-only">{syncMessage}</span>}
-              </div>
+              <button type="button" className="sync-status" data-testid="sync-status" data-sync-state={syncState}
+                aria-haspopup="dialog" aria-controls="sync-storage" onClick={(event) => {
+                  event.currentTarget.focus({ preventScroll: true });
+                  openDialog(syncDialog.current);
+                  syncDialogTitle.current?.focus({ preventScroll: true });
+                }}>
+                <Icon name={synced ? "check" : syncFailed ? "close" : "repeat"} width="15" height="15" />
+                <span>{synced ? copy.syncSynced : copy.syncUnsynced}</span>
+              </button>
+              <span className="sr-only" role="status" aria-atomic="true">{synced ? copy.syncSynced : syncMessage}</span>
               {syncFailed && <div className="sync-alert">
                 <p aria-hidden="true">{syncMessage}</p>
                 {syncState === "offline" && <button type="button" onClick={() => { void pomodoro.retry(); }} disabled={pomodoro.busy}>
@@ -546,10 +556,10 @@ export function App() {
               <p className="activity-demo-notice" role="status">{copy.activityDemo.active}</p>}
             {sampleExamsEnabled && (visiblePage === "dashboard" || visiblePage === "planning") &&
               <p className="activity-demo-notice" role="status">{copy.activityDemo.examsActive}</p>}
-            <StudyPages active={visiblePage} direction={direction} pages={{
+            <StudyPages active={visiblePage} direction={direction} messages={copy} pages={{
               dashboard: <DashboardPage key={sampleExamsEnabled ? "sample" : "live"} exams={visibleExams} active={visiblePage === "dashboard"}
                 showGraduationBase={preferences.gradeSystem === "outOf30"}
-                creditSystem={examCreditSystem} gradeSystem={examGradeSystem} dateFormat={preferences.dateFormat} sessionMonths={pomodoro.sessionMonths}
+                creditSystem={examCreditSystem} gradeSystem={examGradeSystem} dateFormat={preferences.dateFormat} weekStart={preferences.weekStart} sessionMonths={pomodoro.sessionMonths}
                 today={todayKey} messages={copy} disabled={examDisabled} saving={examSaving}
                 status={sampleExamsEnabled || syncState === "saving" ? "" : syncMessage} onChange={changeExam}>
                 {visiblePage === "dashboard" && !tour && pomodoro.ready && onboarding === "started" && !sampleEnabled && !sampleExamsEnabled &&
@@ -561,7 +571,8 @@ export function App() {
                     }} />}
               </DashboardPage>,
               pomodoro: <div className="focus-layout">
-              <section className="timer-panel" aria-label={copy.pomodoroTimer}>
+              <section ref={timerFullScreen.ref} className="timer-panel" aria-label={copy.pomodoroTimer}
+                data-expanded={timerFullScreen.expanded || undefined}>
                 <p className="sr-only" role="status">{status}</p>
                 <div className="timer-panel-top">
                   <div className="mode-selector" role="group" aria-label={copy.timerModes}>
@@ -576,6 +587,12 @@ export function App() {
                     variant="secondary" size="lg" isIconOnly icon={<Icon name={preferences.soundEnabled ? "sound" : "muted"} />}
                     className="secondary-icon-button sound-button" aria-pressed={preferences.soundEnabled} isDisabled={controlsDisabled}
                     onClick={() => savePreferences({ ...preferences, soundEnabled: !preferences.soundEnabled })} />
+                  <Button type="button" label={timerFullScreen.fullScreen ? copy.exitFullScreen : copy.enterFullScreen}
+                    variant="secondary" size="lg" isIconOnly icon={<Icon name={timerFullScreen.fullScreen ? "collapse" : "expand"} />}
+                    className="secondary-icon-button timer-fullscreen-button" onClick={(event) => {
+                      event.currentTarget.focus({ preventScroll: true });
+                      void timerFullScreen.toggle();
+                    }} />
                 </div>
                 <TimerFace timer={timer} getNow={getNow} active={activePage === "pomodoro"} time={time} />
                 <div className="timer-actions">
@@ -617,11 +634,11 @@ export function App() {
               activity: activityPage,
               planning: <PlanningPage key={sampleExamsEnabled ? "sample" : "live"} active={visiblePage === "planning"}
                 exams={visibleExams} creditSystem={examCreditSystem} sessionMonths={pomodoro.sessionMonths}
-                monthLabels={monthLabels} gradeSystem={examGradeSystem} dateFormat={preferences.dateFormat} today={todayKey} currentYear={currentPlanningYear}
+                monthLabels={monthLabels} gradeSystem={examGradeSystem} dateFormat={preferences.dateFormat} weekStart={preferences.weekStart} today={todayKey} currentYear={currentPlanningYear}
                 preferredYear={sampleExamsEnabled ? null : preferences.planningYear} yearChoices={visiblePlanningYears}
                 disabled={examDisabled} saving={examSaving} status={sampleExamsEnabled || syncState === "saving" ? "" : syncMessage}
                 copy={copy} onChange={changeExam} />,
-              settings: <SettingsPage preferences={preferences} active={activePage === "settings"} disabled={controlsDisabled}
+              settings: <SettingsPage preferences={preferences} active={visiblePage === "settings"} disabled={controlsDisabled}
                 activityYears={activityYears} planningYears={planningYears} sessionMonths={pomodoro.sessionMonths} monthLabels={monthLabels}
                 status={syncMessage} onSessionMonthsChange={pomodoro.changePlanning} onSave={savePreferences}
                 onPreviewSound={pomodoro.previewSound} onPreferenceAction={acknowledgePreferenceAction} />,
@@ -633,6 +650,19 @@ export function App() {
             <SiteFooter copy={copy} />
           </main>
         </div>
+        <dialog ref={syncDialog} id="sync-storage" className="info-dialog" aria-labelledby="sync-storage-title" onCancel={(event) => {
+          event.preventDefault();
+          closeDialog(event.currentTarget);
+        }}>
+          <h2 ref={syncDialogTitle} id="sync-storage-title" tabIndex={-1}>{copy.syncStorageTitle}</h2>
+          <div className="info-dialog-content">
+            <p><strong>{synced ? copy.syncUpToDate : syncMessage}</strong></p>
+            <p>{copy.syncStorage}</p>
+          </div>
+          <div className="info-dialog-actions">
+            <Button label={copy.releaseNotes.close} type="button" variant="primary" className="save-button" onClick={() => closeDialog(syncDialog.current)} />
+          </div>
+        </dialog>
         {tour && tourPage && tourStep && <OnboardingGuide key={`${tourStep}-${tourOpened}`} copy={copy} page={tourPage} stepId={tourStep} tabLabel={tabs[tourPage].label}
           opened={tourOpened} usedControl={tourOpened && tour.usedControl} timerButtonLabel={primaryLabel}
           step={tour.index + 1} total={tour.steps.length} onNext={nextTourStep} onExit={exitTour} />}

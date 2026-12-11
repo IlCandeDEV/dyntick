@@ -23,6 +23,7 @@ const scaledCssDurations = {
 } as const;
 
 const cssDurations = {
+  "--motion-cycle-arrow-ms-per-pixel": 160,
   "--motion-study-patterns": 300,
   "--motion-page-enter": 360,
   "--motion-save-spinner": 750,

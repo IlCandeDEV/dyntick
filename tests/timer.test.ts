@@ -1,7 +1,7 @@
 import { test } from "bun:test";
 import { deepEqual, equal, strictEqual } from "node:assert/strict";
 import {
-  createTimer, DEFAULT_PREFERENCES, durationFor, formatTime, nextMode, pauseTimer,
+  createTimer, DEFAULT_PREFERENCES, durationFor, formatTime, msToNextCountdownSecond, nextMode, pauseTimer,
   remainingAt, resetTimer, selectMode, settleTimer, startTimer, updateDurations,
 } from "../src/timer.ts";
 
@@ -156,4 +156,16 @@ test("display rounds upwards, never goes negative, and supports durations over a
   equal(formatTime(0), "00:00");
   equal(formatTime(-100), "00:00");
   equal(formatTime(180 * 60_000), "180:00");
+});
+
+test("a late display callback catches up to the deadline and schedules the next displayed second", () => {
+  const timer = startTimer(createTimer(preferences), preferences, start);
+  const initial = remainingAt(timer, start);
+  equal(msToNextCountdownSecond(initial), 1000);
+  const delayed = remainingAt(timer, start + 4750);
+  equal(formatTime(delayed), "24:56");
+  equal(msToNextCountdownSecond(delayed), 250);
+  equal(formatTime(remainingAt(timer, start + 5000)), "24:55");
+  equal(msToNextCountdownSecond(remainingAt(timer, timer.endAt! - 1)), 1);
+  equal(msToNextCountdownSecond(remainingAt(timer, timer.endAt!)), Infinity);
 });
