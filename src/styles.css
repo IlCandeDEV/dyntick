@@ -156,7 +156,7 @@ h1 { font-size: clamp(28px, 3vw, 38px); line-height: 1.2; font-weight: 600; lett
   overscroll-behavior: contain;
 }
 .timer-panel[data-expanded] { position: fixed; inset: 0; z-index: 101; height: 100dvh; }
-:root:has(.timer-panel[data-expanded]) { overflow: hidden; scrollbar-gutter: auto; }
+:root:has(.timer-panel:is(:fullscreen, [data-expanded])) { overflow: hidden; scrollbar-gutter: auto; }
 .timer-panel:is(:fullscreen, [data-expanded]) .timer-face {
   width: min(90vw, 680px, max(116px, calc(100dvh - 174px)));
   container-type: inline-size;

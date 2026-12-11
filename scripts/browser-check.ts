@@ -855,11 +855,19 @@ async function verifyResponsiveCycle() {
     const timerBeforeFullScreen = (await snapshot()).timer;
     await enterFullScreen.click();
     await exitFullScreen.waitFor();
-    ok(await timerCard.evaluate((card) => {
+    await page.waitForFunction(() => {
+      const card = document.querySelector(".timer-panel");
+      if (!card || (document.fullscreenElement !== card && !card.hasAttribute("data-expanded"))) return false;
       const { top, left, width, height } = card.getBoundingClientRect();
-      return (document.fullscreenElement === card || card.hasAttribute("data-expanded")) && top === 0 && left === 0 &&
+      return Math.abs(top) <= 1 && Math.abs(left) <= 1 &&
         Math.abs(width - innerWidth) <= 1 && Math.abs(height - innerHeight) <= 1;
-    }), "Full screen fills the viewport with the timer card");
+    }, undefined, { timeout: 5000 }).catch(async (cause) => {
+      const layout = await timerCard.evaluate((card) => ({
+        card: card.getBoundingClientRect().toJSON(), viewport: [innerWidth, innerHeight],
+        nativeFullScreen: document.fullscreenElement === card,
+      }));
+      throw new Error(`Full-screen timer card did not fit the viewport: ${JSON.stringify(layout)}`, { cause });
+    });
     await exitFullScreen.click();
     await enterFullScreen.waitFor();
     deepEqual((await snapshot()).timer, timerBeforeFullScreen, "Full screen leaves the timer unchanged");
