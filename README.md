@@ -12,17 +12,17 @@ At some point I thought that maybe other people would take advantage of this too
 
 ## Preview
 
-![Dyntick 4.0.0 Pomodoro tab in the light theme](docs/screenshots/pomodoro-v4.0.0-light.png)
+![Dyntick 4.1.0 Pomodoro tab in the light theme](docs/screenshots/pomodoro-v4.1.0-light.png)
 
-*Pomodoro · Light theme · Dyntick 4.0.0*
+*Pomodoro · Light theme · Dyntick 4.1.0*
 
-![Dyntick 4.0.0 Pomodoro tab in the dark theme](docs/screenshots/pomodoro-v4.0.0-dark.png)
+![Dyntick 4.1.0 Pomodoro tab in the dark theme](docs/screenshots/pomodoro-v4.1.0-dark.png)
 
-*Pomodoro · Dark theme · Dyntick 4.0.0*
+*Pomodoro · Dark theme · Dyntick 4.1.0*
 
-![Dyntick 4.0.0 Activity tab in the dark theme](docs/screenshots/activity-v4.0.0-dark.png)
+![Dyntick 4.1.0 Activity tab in the dark theme](docs/screenshots/activity-v4.1.0-dark.png)
 
-*Activity · Dark theme · Dyntick 4.0.0*
+*Activity · Dark theme · Dyntick 4.1.0*
 
 
 You can find old version preview screenshots in [this folder](docs/screenshots).
