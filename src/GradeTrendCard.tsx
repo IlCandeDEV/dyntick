@@ -128,7 +128,7 @@ export function GradeTrendCard({ active, points, system, dateFormat, messages }:
               aria-label={label} aria-keyshortcuts="ArrowLeft ArrowRight"
               data-latest={date === latest?.date || undefined} tabIndex={date === tabStop?.date ? 0 : -1}
               onPointerEnter={(event) => showHover(date, event)}
-              onPointerMove={(event) => showHover(date, event)}
+              onPointerMove={detailPoint?.date !== date || details?.fading ? (event) => showHover(date, event) : undefined}
               onPointerLeave={(event) => { if (event.pointerType === "mouse") fadeDetails(); }}
               onFocus={(event) => {
                 if (!event.currentTarget.matches(":focus-visible")) return;

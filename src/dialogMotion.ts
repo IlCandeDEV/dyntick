@@ -38,15 +38,8 @@ function bindBackdropFeedback(dialog: HTMLDialogElement) {
 export function openDialog(dialog: HTMLDialogElement | null) {
   if (!dialog || dialog.open) return;
 
-  dialog.dataset.opening = "";
-  try {
-    dialog.showModal();
-    bindBackdropFeedback(dialog);
-    // Establish the offscreen position before starting the transition.
-    dialog.getBoundingClientRect();
-  } finally {
-    delete dialog.dataset.opening;
-  }
+  dialog.showModal();
+  bindBackdropFeedback(dialog);
 }
 
 export function closeDialog(dialog: HTMLDialogElement | null, onDismiss?: () => void) {

@@ -60,9 +60,11 @@ export function ExamRoadmap({ exams, active, today, dateFormat, messages, disabl
   const next = adjacentExamMonth(pendingMonth ?? month, 1);
   const days = byMonth.get(month);
   const day = pickedDay && days?.has(pickedDay) ? pickedDay : null;
-  const agenda = useMemo(() => [...(days?.entries() ?? [])]
-    .sort(([left], [right]) => left.localeCompare(right))
-    .filter(([date]) => !day || date === day), [days, day]);
+  const agenda = useMemo<[string, Exam[]][]>(() => {
+    if (!days) return [];
+    if (day) return [[day, days.get(day)!]];
+    return Array.from(days).sort(([left], [right]) => left.localeCompare(right));
+  }, [days, day]);
   const showAgendaLine = agenda.length > 1;
   const previewExam = hoveredExam ?? focusedExam;
   const highlightedDay = previewExam && !editing

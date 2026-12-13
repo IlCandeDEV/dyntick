@@ -15,6 +15,7 @@ export function ChartPointerTooltip({ pointer, onDismiss, className = "", animat
   const tooltip = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const summaryRef = useRef<HTMLDivElement>(null);
+  const lastMove = useRef<{ pointer: ChartPointer; x: number; y: number } | null>(null);
 
   useLayoutEffect(() => {
     const element = tooltip.current;
@@ -46,15 +47,37 @@ export function ChartPointerTooltip({ pointer, onDismiss, className = "", animat
       element.style.removeProperty("height");
       width = element.getBoundingClientRect().width;
     }
-    const edge = 8;
-    const right = Math.max(pointer.x + 12, anchor.right + 6);
-    const left = Math.min(pointer.x - 12, anchor.left - 6);
-    // Percentages follow the live size while keeping the tooltip centered on the pointer.
-    const fitsOnRight = right + width <= clientWidth - edge;
-    const placeRight = fitsOnRight && (!animateSize || clientWidth - right >= left);
-    const x = placeRight ? `${right}px` : `max(${edge}px, calc(${left}px - 100%))`;
-    const y = `max(${edge}px, min(calc(${pointer.y}px - 50%), calc(${clientHeight - edge}px - 100%)))`;
-    element.style.translate = `${x} ${y}`;
+    if (fading) return;
+
+    // Measure when the content changes. Motion within the same target only moves the portal.
+    const previous = lastMove.current;
+    const position = previous && previous.pointer === pointer
+      ? previous : { pointer, x: pointer.x, y: pointer.y };
+    lastMove.current = position;
+    let frame = 0;
+    const place = () => {
+      frame = 0;
+      const edge = 8;
+      const right = Math.max(position.x + 12, anchor.right + 6);
+      const left = Math.min(position.x - 12, anchor.left - 6);
+      const fitsOnRight = right + width <= clientWidth - edge;
+      const placeRight = fitsOnRight && (!animateSize || clientWidth - right >= left);
+      const x = placeRight ? `${right}px` : `max(${edge}px, calc(${left}px - 100%))`;
+      const y = `max(${edge}px, min(calc(${position.y}px - 50%), calc(${clientHeight - edge}px - 100%)))`;
+      element.style.translate = `${x} ${y}`;
+    };
+    const follow = (event: PointerEvent) => {
+      if (event.pointerType !== "mouse") return;
+      position.x = event.clientX;
+      position.y = event.clientY;
+      if (!frame) frame = requestAnimationFrame(place);
+    };
+    place();
+    pointer.anchor.addEventListener("pointermove", follow, { passive: true });
+    return () => {
+      cancelAnimationFrame(frame);
+      pointer.anchor.removeEventListener("pointermove", follow);
+    };
   }, [pointer, children, animateSize, fading, summary]);
 
   useEffect(() => {

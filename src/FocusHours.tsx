@@ -100,8 +100,8 @@ export const FocusHours = memo(function FocusHours({ monthKey, timeline, first, 
                   data-highlighted={day === highlighted}
                   tabIndex={index === selected ? 0 : -1} aria-pressed={index === selected}
                   aria-label={[label, ...blockLabels].join(". ")}
-                  onPointerEnter={showDay}
-                  onPointerMove={showDay}
+                  onPointerOver={showDay}
+                  onPointerMove={hoveredDay === null ? showDay : undefined}
                   onPointerLeave={onHoverEnd}
                   onFocus={chooseDay} onClick={chooseDay}
                   onKeyDown={(event) => {

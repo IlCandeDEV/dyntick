@@ -116,6 +116,9 @@ export function OnboardingGuide({ copy, page, stepId, tabLabel, opened, usedCont
       const bounds = control?.getBoundingClientRect() ?? new DOMRect();
       const visible = { left, top, width, height, right: left + width, bottom: top + height };
       const placement = placeOnboardingTip(bounds, visible, { width: tip.offsetWidth, height: tip.offsetHeight }, !opened);
+      const radius = control && placement.anchorVisible ? getComputedStyle(control).borderRadius : null;
+      const moving = opened && panel.getAnimations().some((animation) => animation.playState === "running");
+
       if (placement.maxHeight !== undefined) tip.style.setProperty("--onboarding-tip-max-height", `${placement.maxHeight - 2}px`);
       tip.style.setProperty("--onboarding-tip-x", `${placement.x}px`);
       tip.style.setProperty("--onboarding-tip-y", `${placement.y}px`);
@@ -126,13 +129,13 @@ export function OnboardingGuide({ copy, page, stepId, tabLabel, opened, usedCont
         tip.style.setProperty("--onboarding-arrow-y", `${placement.arrowY}px`);
       }
       highlight.hidden = !placement.anchorVisible;
-      if (control && placement.anchorVisible) {
+      if (radius !== null) {
         highlight.style.translate = `${bounds.left - 3}px ${bounds.top - 3}px`;
         highlight.style.width = `${bounds.width + 6}px`;
         highlight.style.height = `${bounds.height + 6}px`;
-        highlight.style.borderRadius = getComputedStyle(control).borderRadius;
+        highlight.style.borderRadius = radius;
       }
-      if (opened && panel.getAnimations().some((animation) => animation.playState === "running")) schedule();
+      if (moving) schedule();
     }
 
     position();

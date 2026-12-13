@@ -9,6 +9,9 @@ permissions:
   contents: read
 
 jobs:
+  regression:
+    uses: ./.github/workflows/ci.yml
+
   audit:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -31,11 +34,16 @@ jobs:
           path: guidance.json
           if-no-files-found: error
 
-  benchmark:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, firefox, webkit]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
       BASELINE: 1197f5efd5e69ab6cddf2953ead8b8404a4125af
+      ENGINE: ${{ matrix.engine }}
       TZ: UTC
     steps:
       - uses: actions/checkout@v7
@@ -45,11 +53,9 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4.4"
-      - name: Check sources and build production assets
+      - name: Build production assets for both versions
         run: |
           bun install --frozen-lockfile
-          bun run check
-          bun run test
           bun run build
           if ! git diff --quiet "$BASELINE" HEAD -- src public index.html vite.config.ts package.json bun.lock; then
             mkdir "$RUNNER_TEMP/reference"
@@ -61,13 +67,16 @@ jobs:
             )
             echo "REFERENCE_DIST=$RUNNER_TEMP/reference/dist" >> "$GITHUB_ENV"
           fi
-      - name: Install Chromium on the runner
-        run: bun run --bun playwright install --with-deps chromium
+      - name: Install the browser on the runner
+        run: bun run --bun playwright install --with-deps "$ENGINE"
       - name: Measure chart and calendar interactions
+        if: matrix.engine == 'chromium'
         run: bun run scripts/frontend-benchmark.ts
       - uses: actions/upload-artifact@v7
-        if: always()
+        if: always() && matrix.engine == 'chromium'
         with:
           name: frontend-measurements
           path: .ci-output/frontend-measurements/
           if-no-files-found: error
+      - name: Compare desktop and narrow-screen behavior
+        run: bun run scripts/frontend-compatibility.ts

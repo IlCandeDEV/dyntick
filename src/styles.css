@@ -1904,17 +1904,21 @@ button.activity-cell:active { background-color: color-mix(in srgb, var(--cell-fi
     /* Half the viewport plus half the dialog puts its top at the bottom edge. */
     --dialog-offscreen-offset: calc(50dvh + 50%);
   }
-  :is(.exam-editor, .info-dialog, .onboarding-dialog)[open]:not([data-opening], [data-closing]) {
+  @starting-style {
+    :is(.exam-editor, .info-dialog, .onboarding-dialog)[open],
+    :is(.exam-editor, .info-dialog, .onboarding-dialog)[open]::backdrop {
+      opacity: 0;
+    }
+  }
+  :is(.exam-editor, .info-dialog, .onboarding-dialog)[open]:not([data-closing]) {
     animation: dialog-opening-bounce var(--dialog-motion-duration) var(--dialog-motion-ease);
   }
   :is(.exam-editor, .info-dialog, .onboarding-dialog)[open][data-closing] {
     transition-property: opacity, translate;
-  }
-  :is(.exam-editor, .info-dialog, .onboarding-dialog)[open]:is([data-opening], [data-closing]) {
     opacity: 0;
     translate: 0 var(--dialog-offscreen-offset);
   }
-  :is(.exam-editor, .info-dialog, .onboarding-dialog)[open]:is([data-opening], [data-closing])::backdrop {
+  :is(.exam-editor, .info-dialog, .onboarding-dialog)[open][data-closing]::backdrop {
     opacity: 0;
   }
 }

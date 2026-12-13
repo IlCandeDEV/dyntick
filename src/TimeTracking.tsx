@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
+import { memo, useCallback, useEffect, useMemo, useState, type CSSProperties, type PointerEvent } from "react";
 import { focusAveragePath, monthlyFocus, monthlyFocusTimeline, type ActivityDay, type StudyActivity, type StudyTimeRange } from "./activity.ts";
 import { interpolateFocusChart, type FocusChartValues } from "./chart.ts";
 import { ChartPointerTooltip, type ChartPointer } from "./ChartPointerTooltip.tsx";
@@ -17,7 +17,7 @@ type ChartHover = ChartPointer & {
   exitingBlock?: FocusBlockDetails;
 };
 
-export function TimeTracking({ active, days, activity, today, year, hourFormat, cycleBreaks, maxBreakMinutes, copy }: {
+export const TimeTracking = memo(function TimeTracking({ active, days, activity, today, year, hourFormat, cycleBreaks, maxBreakMinutes, copy }: {
   active: boolean;
   days: Record<string, ActivityDay>;
   activity: StudyActivity;
@@ -38,8 +38,6 @@ export function TimeTracking({ active, days, activity, today, year, hourFormat, 
   const { plotRef, strokeStyle } = useTrendStroke(daysInMonth, 6);
   const [selection, setSelection] = useState<{ month: string; day: number } | null>(null);
   const [hoverState, setHover] = useState<ChartHover | null>(null);
-  const hoverFrame = useRef(0);
-  const queuedHover = useRef<ChartHover | null>(null);
   const hover = active && hoverState?.month === monthKey ? hoverState : null;
   const hoveredDay = hover?.day ?? null;
   const selected = selection?.month === monthKey ? Math.min(selection.day, minutes.length) : minutes.length;
@@ -70,38 +68,21 @@ export function TimeTracking({ active, days, activity, today, year, hourFormat, 
   const hoverMinutes = hover?.chart === "daily" ? minutes[hover.day - 1] : undefined;
   const hoverBlock = hover?.block;
   const blockDetails = hoverBlock ?? hover?.exitingBlock;
-  const cancelHoverFrame = useCallback(() => {
-    cancelAnimationFrame(hoverFrame.current);
-    hoverFrame.current = 0;
-    queuedHover.current = null;
-  }, []);
-  const clearHover = useCallback(() => {
-    cancelHoverFrame();
-    setHover(null);
-  }, [cancelHoverFrame]);
+  const clearHover = useCallback(() => setHover(null), []);
 
-  useEffect(() => cancelHoverFrame, [cancelHoverFrame, monthKey]);
   useEffect(() => {
-    if (!active) clearHover();
-  }, [active, clearHover]);
+    if (hoverState && (!active || hoverState.month !== monthKey)) clearHover();
+  }, [active, clearHover, hoverState, monthKey]);
 
   const showHover = useCallback((chart: ChartHover["chart"], day: number, event: PointerEvent<HTMLButtonElement>, block?: FocusBlockDetails) => {
     if (event.pointerType !== "mouse") return;
     const { clientX: x, clientY: y, currentTarget: anchor } = event;
-    queuedHover.current = { month: monthKey, chart, day, block, x, y, anchor };
-    if (hoverFrame.current) return;
-    hoverFrame.current = requestAnimationFrame(() => {
-      hoverFrame.current = 0;
-      const next = queuedHover.current;
-      queuedHover.current = null;
-      if (!next) return;
-      setHover((previous) => ({
-        ...next,
-        exitingBlock: !next.block && next.chart === "hours" && previous?.chart === next.chart &&
-          previous.month === next.month && previous.day === next.day
-          ? previous.block ?? previous.exitingBlock : undefined,
-      }));
-    });
+    setHover((previous) => ({
+      month: monthKey, chart, day, block, x, y, anchor,
+      exitingBlock: !block && chart === "hours" && previous?.chart === chart &&
+        previous.month === monthKey && previous.day === day
+        ? previous.block ?? previous.exitingBlock : undefined,
+    }));
   }, [monthKey]);
   const showHoursHover = useCallback((day: number, event: PointerEvent<HTMLButtonElement>, block?: FocusBlockDetails) =>
     showHover("hours", day, event, block), [showHover]);
@@ -142,7 +123,7 @@ export function TimeTracking({ active, days, activity, today, year, hourFormat, 
                 data-highlighted={day === highlighted}
                 tabIndex={day === selected ? 0 : -1} aria-pressed={day === selected} aria-label={label}
                 onPointerEnter={(event) => showHover("daily", day, event)}
-                onPointerMove={(event) => showHover("daily", day, event)}
+                onPointerMove={hoveredDay === null ? (event) => showHover("daily", day, event) : undefined}
                 onPointerLeave={clearHover}
                 onClick={() => setSelection({ month: monthKey, day })} onKeyDown={(event) => {
                   if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
@@ -197,4 +178,4 @@ export function TimeTracking({ active, days, activity, today, year, hourFormat, 
       )}
     </section>
   );
-}
+});

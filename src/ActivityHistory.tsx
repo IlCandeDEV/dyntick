@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ACTIVITY_MINUTE_LEVELS, activityLevel, calendarMonths, currentStudyStreak, localDayKey, longestStudyStreak, type ActivityDay, type RecordedBreak, type StudyActivity } from "./activity.ts";
 import type { Messages } from "./i18n.ts";
 import { Icon } from "./Icons.tsx";
@@ -9,12 +9,45 @@ import { StudyStats } from "./StudyStats.tsx";
 import { STREAK_CARD_ID } from "./StudyPages.tsx";
 import { TimeTracking } from "./TimeTracking.tsx";
 import { orderedWeekdays, type WeekStart } from "./week.ts";
-import { FIRST_ACTIVITY_YEAR, isActivityYear, type FocusCompletion, type HourFormat } from "./timer.ts";
+import { FIRST_ACTIVITY_YEAR, isActivityYear, type HourFormat } from "./timer.ts";
 import { useAnimatedNumbers } from "./useAnimatedValue.ts";
 
 function calendarDay(target: EventTarget): string | undefined {
   return target instanceof Element ? target.closest<HTMLElement>("button[data-day]")?.dataset.day : undefined;
 }
+
+function groupByDay<T>(entries: readonly T[], timestamp: (entry: T) => number) {
+  const records = new Map<string, T[]>();
+  for (const entry of entries) {
+    const key = localDayKey(new Date(timestamp(entry)));
+    const day = records.get(key);
+    if (day) day.push(entry);
+    else records.set(key, [entry]);
+  }
+  return records;
+}
+
+type CalendarCell = { key: string; sessions?: number; level?: number; label?: string };
+
+const CalendarMonth = memo(function CalendarMonth({ label, startRow, cells, today, selected }: {
+  label: string;
+  startRow: number;
+  cells: readonly CalendarCell[];
+  today: string;
+  selected: string | null;
+}) {
+  return <div className="calendar-month">
+    <span className="calendar-month-label" aria-hidden="true">{label}</span>
+    <div className="calendar-month-days">
+      {Array.from({ length: startRow }, (_, row) => <span key={row} aria-hidden="true" />)}
+      {cells.map(({ key, sessions, level, label }) => label === undefined
+        ? <span className="activity-cell future" key={key} aria-hidden="true" />
+        : <button type="button" key={key} className="activity-cell" data-day={key} data-count={sessions}
+          data-level={level} data-today={key === today || undefined}
+          aria-label={label} title={label} aria-pressed={key === selected} tabIndex={key === selected ? 0 : -1} />)}
+    </div>
+  </div>;
+});
 
 function DaySummary({ date, minutes, sessions, shortBreaks, longBreaks, active, copy }: {
   date: string;
@@ -105,27 +138,19 @@ export function ActivityHistory({ active, activity, days, today, preferredYear, 
   }, [days, year, today]);
   const selectedDate = new Date(`${selected}T12:00:00`);
   const day = days[selected] ?? { sessions: 0, minutes: 0 };
-  const recordsByDay = useMemo(() => {
-    const records = new Map<string, FocusCompletion[]>();
-    for (const entry of Object.values(activity.entries)) {
-      const key = localDayKey(new Date(entry.completedAt));
-      const day = records.get(key);
-      if (day) day.push(entry);
-      else records.set(key, [entry]);
-    }
-    return records;
-  }, [activity]);
+  const recordsByDay = useMemo(() => groupByDay(Object.values(activity.entries), entry => entry.completedAt), [activity]);
+  const breaksByDay = useMemo(() => groupByDay(cycleBreaks, entry => entry.endAt), [cycleBreaks]);
   const focusDurations = useMemo(() => (recordsByDay.get(selected) ?? []).slice()
     .sort((a, b) => a.completedAt - b.completedAt).map(({ minutes }) => minutes), [recordsByDay, selected]);
   const breaks = useMemo(() => {
     const groups: Record<"shortBreak" | "longBreak" | "unclassified", number[]> = { shortBreak: [], longBreak: [], unclassified: [] };
-    const selectedBreaks = cycleBreaks.filter(({ endAt }) => localDayKey(new Date(endAt)) === selected)
+    const selectedBreaks = (breaksByDay.get(selected) ?? []).slice()
       .sort((a, b) => a.endAt - b.endAt);
     for (const { startAt, endAt, mode } of selectedBreaks) {
       groups[mode ?? "unclassified"].push(Math.round((endAt - startAt) / 60_000));
     }
     return groups;
-  }, [cycleBreaks, selected]);
+  }, [breaksByDay, selected]);
   const { fullDateFormat, monthFormat } = useMemo(() => ({
     fullDateFormat: new Intl.DateTimeFormat(copy.locale, { weekday: "long", day: "numeric", month: "long", year: "numeric" }),
     monthFormat: new Intl.DateTimeFormat(copy.locale, { month: "short" }),
@@ -198,17 +223,8 @@ export function ActivityHistory({ active, activity, days, today, preferredYear, 
             <div className="weekday-labels" aria-hidden="true">
               {weekdays.map((label, index) => <span key={index}>{label}</span>)}
             </div>
-            <div className="calendar-month">
-              <span className="calendar-month-label" aria-hidden="true">{monthLabel}</span>
-              <div className="calendar-month-days">
-                {Array.from({ length: startRow }, (_, row) => <span key={row} aria-hidden="true" />)}
-                {cells.map(({ key, sessions, level, label }) => label === undefined
-                  ? <span className="activity-cell future" key={key} aria-hidden="true" />
-                  : <button type="button" key={key} className="activity-cell" data-day={key} data-count={sessions}
-                    data-level={level} data-today={key === today || undefined}
-                    aria-label={label} title={label} aria-pressed={key === selected} tabIndex={key === selected ? 0 : -1} />)}
-              </div>
-            </div>
+            <CalendarMonth label={monthLabel} startRow={startRow} cells={cells} today={today}
+              selected={month === selectedDate.getMonth() ? selected : null} />
           </Fragment>)}
         </div>
       </div>
