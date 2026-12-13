@@ -1,0 +1,73 @@
+name: Frontend audit and comparison
+
+on:
+  push:
+    branches: [perf/frontend-modernization]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Review frontend patterns with Modern Web Guidance
+        run: |
+          npx --yes modern-web-guidance@1.0.4 legacy-scan src --json > guidance.json
+          python3 -m json.tool guidance.json
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: modern-web-guidance
+          path: guidance.json
+          if-no-files-found: error
+
+  benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BASELINE: 1197f5efd5e69ab6cddf2953ead8b8404a4125af
+      TZ: UTC
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
+      - name: Check sources and build production assets
+        run: |
+          bun install --frozen-lockfile
+          bun run check
+          bun run test
+          bun run build
+          if ! git diff --quiet "$BASELINE" HEAD -- src public index.html vite.config.ts package.json bun.lock; then
+            mkdir "$RUNNER_TEMP/reference"
+            git archive "$BASELINE" | tar -x -C "$RUNNER_TEMP/reference"
+            (
+              cd "$RUNNER_TEMP/reference"
+              bun install --frozen-lockfile
+              bun run build
+            )
+            echo "REFERENCE_DIST=$RUNNER_TEMP/reference/dist" >> "$GITHUB_ENV"
+          fi
+      - name: Install Chromium on the runner
+        run: bun run --bun playwright install --with-deps chromium
+      - name: Measure chart and calendar interactions
+        run: bun run scripts/frontend-benchmark.ts
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: frontend-measurements
+          path: .ci-output/frontend-measurements/
+          if-no-files-found: error
