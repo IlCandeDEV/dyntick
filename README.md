@@ -30,53 +30,40 @@ You can find old version preview screenshots in [this folder](docs/screenshots).
 
 ## Features
 
-### Pomodoro timer: 
-- Default 25-minute focus, 5-minute short break and 15-minute long break after four focus sessions
-- Configurable duration for focus and breaks
-- Sound alarm for timer
-- Study cycle map to better manage study session
-- Stats for every session
-- Larger timer dial with centered digits and outer tick marks
+### Dashboard
 
-### Activity:
-- Activity tracker for session
-- GitHub style calendar visualization
-- Monthly focus-time chart with a seven-day average and an all-time daily high
-- Activity history
-- Monthly study stats, daily streaks and seed-to-flower milestones
+- See completed exams, average and weighted grades, and grade trends. Estimate a graduation base when using grades out of 30.
+- Browse and edit exams from the monthly calendar and agenda, with a warning when multiple exams share a date.
 
-### Planning:
-- Exam planning and subdivision for each session/semester
-- Automatic course credit calculation
-- Exam dates, customizable session months and support for multiple credit systems
-- Completed exams and an upcoming exam countdown with its date, session and credits
-- Session workload labels and credit ranges based on the selected credit system
+### Pomodoro
 
-### Settings
-- Default years for Activity and Planning and a year-first date format
-- Hold-to-confirm actions and inline save confirmation
+- Customize focus and break durations from 1 to 180 minutes and set one to six focus sessions per cycle. The default is 25 minutes of focus, a 5-minute short break, and a 15-minute long break after four focus sessions.
+- Expand the timer to full screen and follow your progress on the interactive cycle map.
+- Choose separately whether breaks and focus sessions start automatically. Enable sound alerts or desktop notifications, and preview both from Settings.
 
-### Sync:
-- Sync data across all devices that can reach your network
+### Activity
 
-### Language:
-- English (default)
-- Italian (best)
-- German
-- Spanish
+- Browse a yearly study heatmap and review focus sessions and breaks by day.
+- Explore monthly focus-time charts, study blocks, and typical study hours.
+- Track monthly study stats, daily streaks, and seed-to-flower milestones.
 
-### Themes:
-- System, light and dark themes
+### Planning
 
-### Accessibility:
-- Reduced motion support for ADHD people like me
-- Reset settings to default
-- Keyboard controls for faster switch between tabs (vim style)
-- Automatic theme switch based on your pc mode
+- Plan exams by academic year and session. Drag exams between sections or reorder them within a section.
+- Choose your grading scale and credit system, including US semester credits.
+- Track completed exams, compare session workloads, and see the next exam's countdown, date, session, and credits.
 
+### Settings and onboarding
 
+- Follow an interactive setup tour and personalize the welcome message with your name.
+- Choose your default Activity and Planning years, date and time formats, and whether the week starts on Monday or Sunday.
+- Use English by default or save Italian, German, or Spanish as your language. Switching languages preserves active and paused timers.
 
+### Sync and accessibility
 
+- Share the timer, preferences, and persistent study history across devices using the same Dyntick installation.
+- Choose a light, dark, or system theme. Dyntick respects your device's reduced-motion preference.
+- Switch pages with the left and right arrow keys or H and L. In Pomodoro, use Space to start or pause the timer and R to reset it. See Settings for the full list and when each shortcut applies.
 
 ## Install
 
