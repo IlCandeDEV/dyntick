@@ -1,6 +1,7 @@
 import { deepEqual, equal, ok } from "node:assert/strict";
 import { chromium, firefox, webkit, type Locator, type Page } from "playwright";
 import { nextPaint, openDashboard, serveFrontend } from "./frontend-fixture.ts";
+import { exerciseThemeChanges } from "./pomodoro-theme.ts";
 
 const engine = [chromium, firefox, webkit].find(item => item.name() === process.env.ENGINE);
 ok(engine, "Set ENGINE to chromium, firefox or webkit");
@@ -137,6 +138,16 @@ async function checkTour(url: string) {
   }
 }
 
+async function checkThemes(url: string) {
+  const { page, context, errors } = await openDashboard(browser, url, 1440, false);
+  try {
+    await exerciseThemeChanges(page);
+    deepEqual(errors, []);
+  } finally {
+    await context.close();
+  }
+}
+
 try {
   const reference = process.env.REFERENCE_DIST;
   const failures: unknown[] = [];
@@ -144,7 +155,10 @@ try {
     console.log(engine.name(), browser.version(), directory === reference ? "4.1.0" : "Candidate");
     const app = await serveFrontend(directory);
     try {
-      for (const run of [() => checkPages(app.url, 1440), () => checkPages(app.url, 390), () => checkTour(app.url)]) {
+      for (const run of [
+        () => checkPages(app.url, 1440), () => checkPages(app.url, 390), () => checkTour(app.url),
+        () => checkThemes(app.url),
+      ]) {
         try {
           await run();
         } catch (error) {

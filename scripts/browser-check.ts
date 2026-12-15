@@ -9,6 +9,7 @@ import { sampleActivityHistory } from "../src/sampleActivity.ts";
 import { ONBOARDING_SEEN_KEY } from "../src/storage.ts";
 import { ACTIVITY_DEMO_HASH, type StudyPage } from "../src/StudyPages.tsx";
 import { DEFAULT_PREFERENCES, FIRST_ACTIVITY_YEAR, MAX_CYCLE_SESSIONS } from "../src/timer.ts";
+import { checkPomodoro, tracePomodoro } from "./pomodoro-theme.ts";
 
 const base = process.env.DYNTICK_TEST_URL ?? "http://127.0.0.1:18080";
 const output = ".ci-output/screenshots";
@@ -992,6 +993,7 @@ try {
     }));
   }, new URL(base).origin);
   const page = await desktop.newPage();
+  tracePomodoro(page);
   await page.goto(base);
   await ready(page);
   const onboarding = onboardingDialog(page);
@@ -1556,11 +1558,13 @@ try {
         mark.getAttribute(attribute) === icon.getAttribute(attribute)));
     return [getComputedStyle(mark).color, faviconMark.getAttribute("stroke"), sameShape];
   }, defaultFaviconSvg);
+  equal(await checkPomodoro(page, "light", "Before switching to dark"), "25:00");
   await page.screenshot({ path: `${output}/desktop-light.png`, fullPage: true, animations: "disabled" });
   await page.getByRole("button", { name: "Switch to dark theme", exact: true }).click();
   await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
   await ready(page);
   deepEqual(await brandAppearance(), ["rgb(170, 199, 226)", "#aac7e2", true], "The header and favicon share the dark brand mark");
+  equal(await checkPomodoro(page, "dark", "After switching to dark"), "25:00");
   await page.screenshot({ path: `${output}/desktop-dark.png`, fullPage: true, animations: "disabled" });
   equal(await page.locator(".brand-mark").evaluate(element => getComputedStyle(element).backgroundColor), "rgba(0, 0, 0, 0)");
   await page.locator(".brand").screenshot({ path: `${output}/brand-dark.png`, animations: "disabled" });
@@ -1568,6 +1572,7 @@ try {
   await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
   await ready(page);
   deepEqual(await brandAppearance(), ["rgb(60, 95, 125)", "#3c5f7d", true], "The header and favicon share the light brand mark");
+  equal(await checkPomodoro(page, "light", "After switching back to light"), "25:00");
   await page.locator(".brand").screenshot({ path: `${output}/brand-light.png`, animations: "disabled" });
 
   const startClock = page.getByRole("button", { name: "Start focusing", exact: true });
