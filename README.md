@@ -67,66 +67,17 @@ You can find old version preview screenshots in [this folder](docs/screenshots).
 
 ## Install
 
-Here's a step by step guide to install and use Dyntick.
+1. Install [Docker Desktop](https://docs.docker.com/desktop/) on macOS or Windows. On Linux, install [Docker Engine](https://docs.docker.com/engine/install/) and the [Docker Compose plugin](https://docs.docker.com/compose/install/linux/). Check that `docker compose version` works.
+2. Create and enter a folder for Dyntick. Save the [Compose file from main](compose.yaml) as `compose.yaml` to follow the latest stable image, or use the [4.1.1 release attachment](https://github.com/IlCandeDEV/dyntick/releases/download/4.1.1/compose.yaml) to pin that version.
+3. Start Dyntick from that folder.
 
-### STEP 1 - *Prerequisites*
+   ```sh
+   docker compose up -d
+   ```
 
-Install Docker on your machine. Choose based on your OS.
+4. Open `http://localhost:8080` on the machine running Docker, or `http://SERVER_IP:8080` from another device on your network. Replace `SERVER_IP` with the Docker host's address.
 
-|OS|Docker type|
-|---|---|
-|[MacOS](https://docs.docker.com/desktop/setup/install/mac-install/)|Docker Desktop|
-|[Windows](https://docs.docker.com/desktop/setup/install/windows-install/)|Docker Desktop|
-|[Linux](https://docs.docker.com/engine/install/)|Docker Engine|
-
-Update Docker Desktop app if needed
-
-### STEP 2 - *Install*
-
-Create a folder for Dyntick install files on your server/homelab/pc (location not important)
-
-```sh
-mkdir -p location/you/like/
-```
-
-Copy [compose.yaml](compose.yaml) into the new folder:
-
-```sh
-curl -o compose.yaml https://raw.githubusercontent.com/IlCandeDEV/dyntick/refs/heads/main/compose.yaml
-```
-
-and run it with:
-
-```sh
-docker compose up -d
-```
-
-
-
-### STEP 3 - *Open*
-
-Open you preferred Browser and open this link. Choose based on your Docker installation.
-
-|Docker type|Link|
-|---|---|
-|Docker Desktop|http://127.0.0.1:8080|
-|Docker Engine|http://SERVER_IP:8080|
-
-
-If you are using Docker Engine just replace `SERVER_IP` with your machine ip.
-
-### STEP 4 - *Optional*
-
-To use a custom port, change the Compose port mapping section to:
-
-```yaml
-ports:
-  - "CUSTOM_PORT:8080"
-```
-
-Replace `CUSTOM_PORT` with the port you want to use, then open `http://SERVER_IP:CUSTOM_PORT`.
-
-
+To use a different port, add `PORT=8081` to a `.env` file next to `compose.yaml`. Run Compose again and use port 8081 in your browser.
 
 ## Your data and devices
 
@@ -137,24 +88,23 @@ Personally I want my data private, without the need to rely on other people clos
 
 ## Updating & versions
 
-The footer shows the installed build and the latest public GitHub release. Your Dyntick server checks GitHub for release information and caches the result. The timer and stored activity remain available when that check is offline.
+The footer shows the installed build and the latest public release. The server caches release information from GitHub. The timer and stored activity remain available when that check is offline.
 
-The default Compose follows the latest stable image. To update:
-
-```sh
-docker compose up -d --build --wait
-```
-
-The `--wait` option waits until the container is healthy. Updates happen when you run Compose; there is no background updater. Unchanged image layers are reused.
-
-For a specific release:
+If your Compose file follows the latest stable image, run this from your Dyntick folder to update.
 
 ```sh
-DYNTICK_VERSION=2.0.0 docker compose up -d --build --wait
+docker compose up -d --wait
 ```
 
+Compose pulls the configured prebuilt image and waits for the container to become healthy. Updates happen when you run Compose.
 
+To select a specific version, add the following to the `.env` file next to `compose.yaml` and run the same command.
 
+```dotenv
+DYNTICK_VERSION=4.1.1
+```
+
+The version stays pinned until you change the setting. The release attachment defaults to 4.1.1, so if you started with that file, set `DYNTICK_VERSION=latest` to follow stable releases.
 
 ## How to Backup the database
 
