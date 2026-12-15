@@ -2,6 +2,11 @@ import { deepEqual, equal, ok } from "node:assert/strict";
 import type { Page } from "playwright";
 import type { Snapshot } from "../src/protocol.ts";
 
+async function afterLayout(page: Page) {
+  await page.evaluate(() => new Promise<void>(resolve =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+}
+
 // React reports errors caught by a page boundary via the console, not pageerror.
 // Collect the original stack in the isolated browser test, never in the app.
 export function tracePomodoro(page: Page) {
@@ -47,6 +52,31 @@ export async function checkPomodoro(page: Page, theme: "dark" | "light", step: s
   return view.countdown;
 }
 
+async function checkTemporaryCollapse(page: Page, countdown: string) {
+  const map = page.getByTestId("cycle-map");
+  const layoutWidth = () => map.locator("svg.cycle-map-track").evaluate(svg =>
+    (svg as SVGSVGElement).viewBox.baseVal.width);
+  const waitForLayout = () => page.waitForFunction(() => {
+    const cycle = document.querySelector(".cycle-map-viewport");
+    const track = cycle?.querySelector<SVGSVGElement>(".cycle-map-track");
+    return !!cycle && track?.viewBox.baseVal.width === cycle.clientWidth;
+  });
+  await waitForLayout();
+  const wide = await layoutWidth();
+  // Reproduce the transient width recorded on Chromium during the theme toggle.
+  await map.evaluate(element => { element.style.width = "16px"; });
+  await afterLayout(page);
+  equal(await checkPomodoro(page, "light", "During a temporary cycle collapse"), countdown);
+  equal(await map.evaluate(element => element.clientWidth), 16);
+  equal(await layoutWidth(), wide, "Retain the last usable cycle layout");
+  await map.evaluate(element => { element.style.removeProperty("width"); });
+  await page.setViewportSize({ width: 320, height: 844 });
+  await waitForLayout();
+  ok(await layoutWidth() < wide, "Accept the next usable layout");
+  equal(await checkPomodoro(page, "light", "After the cycle layout recovers"), countdown);
+  console.log("Passed Pomodoro recovery after a temporary 16px cycle layout");
+}
+
 // Run last against each isolated build. The clock of this fixture is fixed.
 export async function exerciseThemeChanges(page: Page) {
   tracePomodoro(page);
@@ -81,10 +111,12 @@ export async function exerciseThemeChanges(page: Page) {
       equal(next.preferences.theme, theme, step);
       deepEqual(next.timer, snapshot.timer, step);
       await page.locator(`html[data-theme="${theme}"]`).waitFor();
-      await page.evaluate(() => new Promise<void>(resolve =>
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      await afterLayout(page);
       equal(await checkPomodoro(page, theme, step), before, step);
     }
     console.log(`Passed 16 Pomodoro theme changes with the timer ${status}`);
   }
+  await page.setViewportSize({ width: 1440, height: 1024 });
+  await afterLayout(page);
+  await checkTemporaryCollapse(page, await checkPomodoro(page, "light", "Before a temporary cycle collapse"));
 }

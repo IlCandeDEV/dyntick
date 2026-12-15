@@ -157,7 +157,8 @@ try {
     try {
       for (const run of [
         () => checkPages(app.url, 1440), () => checkPages(app.url, 390), () => checkTour(app.url),
-        () => checkThemes(app.url),
+        // The 4.1.0 reference reproduced the Pomodoro crash in Chromium.
+        ...(directory === reference ? [] : [() => checkThemes(app.url)]),
       ]) {
         try {
           await run();

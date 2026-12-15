@@ -4,6 +4,8 @@ import { CYCLE_ARROW_PATH, CYCLE_ARROW_STROKE, cyclePhases, cycleLayout } from "
 import type { Messages } from "./i18n.ts";
 import type { Preferences, TimerState } from "./timer.ts";
 
+const MIN_CYCLE_WIDTH = 180;
+
 export const CycleMap = memo(function CycleMap({ preferences, timer, copy }: { preferences: Preferences; timer: TimerState; copy: Messages }) {
   const viewport = useRef<HTMLDivElement>(null);
   const arrowMask = useId();
@@ -18,7 +20,11 @@ export const CycleMap = memo(function CycleMap({ preferences, timer, copy }: { p
   useEffect(() => {
     const element = viewport.current;
     if (!element) return;
-    const measure = () => { if (element.clientWidth > 0) setAvailableWidth(element.clientWidth); };
+    const measure = () => {
+      // Theme changes can briefly collapse the viewport. Keep the last usable layout.
+      const width = element.clientWidth;
+      if (width >= MIN_CYCLE_WIDTH) setAvailableWidth(width);
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
