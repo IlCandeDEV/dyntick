@@ -7,7 +7,7 @@ import type { Messages } from "./i18n.ts";
 const INSTRUCTION_ID = "onboarding-guide-instruction";
 const ACTIVITY_DAY = "button.activity-cell";
 const ACTIVITY_YEAR = ".activity-year [role='combobox']";
-export const SETTINGS_TOUR_STEPS = ["planningYear", "creditSystem", "gradeSystem", "examPeriods", "savePreferences"] as const;
+export const SETTINGS_TOUR_STEPS = ["planningYear", "creditSystem", "gradeSystem", "examPeriods"] as const;
 type SettingsTourStep = typeof SETTINGS_TOUR_STEPS[number];
 export type OnboardingStep = OnboardingPage | SettingsTourStep;
 
@@ -24,7 +24,6 @@ export const ONBOARDING_CONTROLS = {
   creditSystem: ".planning-credit-setting [role='combobox']",
   gradeSystem: ".planning-grade-setting [role='combobox']",
   examPeriods: ".settings-exam-period-list button",
-  savePreferences: ".settings-footer button[type='submit']",
 } as const;
 
 function findControl(panel: HTMLElement, stepId: OnboardingStep) {

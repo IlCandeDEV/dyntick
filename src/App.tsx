@@ -148,6 +148,9 @@ function TimerFace({ timer, getNow, active, time }: {
   );
 }
 
+const CLICK_VOLUME_STORAGE_KEY = "dyntick.click-volume.v1";
+const CLICK_SOUND_STORAGE_KEY = "dyntick.click-sound.v1";
+
 export function App() {
   const pomodoro = usePomodoro();
   const syncDialog = useRef<HTMLDialogElement>(null);
@@ -164,8 +167,96 @@ export function App() {
     const saved = readStorage(browserStorage("localStorage"), ONBOARDING_SEEN_KEY);
     return saved === "seen" || saved === "started" ? saved : null;
   });
+  const [clickSound, setClickSound] = useState(() =>
+    readStorage(browserStorage("localStorage"), CLICK_SOUND_STORAGE_KEY) !== "off");
+  const [clickVolume, setClickVolume] = useState(() => {
+    const saved = readStorage(browserStorage("localStorage"), CLICK_VOLUME_STORAGE_KEY);
+    const volume = Number(saved);
+    return saved !== null && Number.isInteger(volume) && volume >= 0 && volume <= 100 && volume % 5 === 0
+      ? volume : 50;
+  });
+  const changeClickVolume = useCallback((volume: number) => {
+    setClickVolume(volume);
+    try { browserStorage("localStorage")?.setItem(CLICK_VOLUME_STORAGE_KEY, String(volume)); }
+    catch { /* The slider still controls sound for the current page. */ }
+  }, []);
+  const changeClickSound = useCallback((enabled: boolean) => {
+    setClickSound(enabled);
+    try { browserStorage("localStorage")?.setItem(CLICK_SOUND_STORAGE_KEY, enabled ? "on" : "off"); }
+    catch { /* Sound can still be changed for the current page. */ }
+  }, []);
+  const { playClick, setAudioVolume } = pomodoro;
+  useLayoutEffect(() => setAudioVolume(clickSound ? clickVolume / 100 : 0), [clickSound, clickVolume, setAudioVolume]);
+  const clickAudible = clickSound && clickVolume > 0;
+  const timerSoundAudible = clickAudible && preferences.soundEnabled;
+  const toggleTimerSound = async () => {
+    if (controlsDisabled || clickVolume === 0) return;
+    const enabled = !timerSoundAudible;
+    const saved = await savePreferences({ ...preferences, soundEnabled: enabled });
+    if (saved && enabled && !clickSound) changeClickSound(true);
+  };
+  useEffect(() => {
+    if (!clickAudible) return;
+    const pressed = new Map<number, { control: Element; onset: Promise<void> }>();
+    let releasedControl: Element | null = null;
+    const controller = new AbortController();
+    const options = { capture: true, signal: controller.signal };
+    const soundControl = (target: EventTarget | null) => {
+      if (!(target instanceof Element)) return null;
+      const button = target.closest("button, [role='button'], [role='option'], [role='switch'], a.brand");
+      return button && !button.closest(":disabled, [aria-disabled='true'], [inert], [data-click-sound-switch], [data-no-click-sound]") ? button : null;
+    };
+    const playRelease = (onset: Promise<void>) => {
+      void onset.then(() => {
+        if (!controller.signal.aborted) return playClick("release");
+      });
+    };
+    document.addEventListener("pointerdown", (event) => {
+      if (!event.isTrusted || event.button !== 0) return;
+      releasedControl = null;
+      const control = soundControl(event.target);
+      if (control) pressed.set(event.pointerId, { control, onset: playClick("press") });
+    }, options);
+    const finishPress = (pointerId: number) => {
+      const press = pressed.get(pointerId);
+      pressed.delete(pointerId);
+      if (!press) return;
+      releasedControl = press.control;
+      playRelease(press.onset);
+    };
+    document.addEventListener("pointerup", (event) => {
+      if (event.isTrusted) finishPress(event.pointerId);
+    }, options);
+    document.addEventListener("pointercancel", (event) => { pressed.delete(event.pointerId); }, options);
+    // Focusing a different button must not cancel the press in progress.
+    window.addEventListener("blur", () => {
+      pressed.clear();
+      releasedControl = null;
+    }, { signal: controller.signal });
+    document.addEventListener("click", (event) => {
+      if (!event.isTrusted) return;
+      const control = soundControl(event.target);
+      if (!control) return;
+      if (event.detail !== 0) {
+        const id = "pointerId" in event ? Number(event.pointerId)
+          : pressed.size === 1 ? pressed.keys().next().value : undefined;
+        if (id !== undefined && pressed.get(id)?.control === control) finishPress(id);
+        if (releasedControl === control) {
+          releasedControl = null;
+          return;
+        }
+      }
+      // A click without a matching pointer sequence still gets both notes.
+      playRelease(playClick("press"));
+    }, options);
+    return () => controller.abort();
+  }, [clickAudible, playClick]);
   const [previewOnboarding, setPreviewOnboarding] = useState(false);
   const [tour, setTour] = useState<OnboardingTour | null>(null);
+  const restartTour = useCallback(() => {
+    setTour(null);
+    setOnboarding(null);
+  }, []);
   const { exams: sampleExams } = sampleExamSettings;
   const sampleExamsEnabled = sampleExams !== null;
   const visibleExams = sampleExams ?? pomodoro.exams;
@@ -307,7 +398,7 @@ export function App() {
   const startTour = (page: OnboardingPage) => {
     const [settings, ...otherPages] = ONBOARDING_PAGES;
     const remaining = page === settings ? otherPages : [page, ...otherPages.filter((section) => section !== page)];
-    setTour({ steps: [settings, ...SETTINGS_TOUR_STEPS, ...remaining], index: 0, opened: false, usedControl: false, preview: activityDemo });
+    setTour({ steps: [settings, ...SETTINGS_TOUR_STEPS, ...remaining], index: 0, opened: visiblePage === settings, usedControl: false, preview: activityDemo });
     if (activityDemo) {
       setPreviewOnboarding(false);
       selectPage("dashboard");
@@ -530,7 +621,7 @@ export function App() {
           <main id="main-content" tabIndex={-1}
             onClickCapture={tourOpened && !waitingForPreferenceAction ? (event) => acknowledgeTourControl(event.target) : undefined}
             onFocusCapture={tourOpened && tourStep === "settings" ? (event) => acknowledgeTourControl(event.target) : undefined}>
-            <header className="page-heading">
+            <header className="page-heading" data-compact={visiblePage !== "dashboard" || undefined}>
               <h1>{preferences.displayName ? copy.personalizedHeading(preferences.displayName) : copy.heading}</h1>
               <p className="heading-date">{date}</p>
               <p className="welcome-subtitle">{copy.subheading}</p>
@@ -583,10 +674,10 @@ export function App() {
                         onClick={() => pomodoro.changeMode(mode)}><span className="button-label">{copy.modeLabels[mode]}</span></button>
                     ))}
                   </div>
-                  <Button label={preferences.soundEnabled ? copy.muteSound : copy.enableSound}
-                    variant="secondary" size="lg" isIconOnly icon={<Icon name={preferences.soundEnabled ? "sound" : "muted"} />}
-                    className="secondary-icon-button sound-button" aria-pressed={preferences.soundEnabled} isDisabled={controlsDisabled}
-                    onClick={() => savePreferences({ ...preferences, soundEnabled: !preferences.soundEnabled })} />
+                  <Button label={timerSoundAudible ? copy.muteSound : copy.enableSound}
+                    variant="secondary" size="lg" isIconOnly icon={<Icon name={timerSoundAudible ? "sound" : "muted"} />}
+                    className="secondary-icon-button sound-button" aria-pressed={timerSoundAudible} isDisabled={controlsDisabled || clickVolume === 0}
+                    onClick={toggleTimerSound} />
                   <Button type="button" label={timerFullScreen.fullScreen ? copy.exitFullScreen : copy.enterFullScreen}
                     variant="secondary" size="lg" isIconOnly icon={<Icon name={timerFullScreen.fullScreen ? "collapse" : "expand"} />}
                     className="secondary-icon-button timer-fullscreen-button" onClick={(event) => {
@@ -638,9 +729,13 @@ export function App() {
                 preferredYear={sampleExamsEnabled ? null : preferences.planningYear} yearChoices={visiblePlanningYears}
                 disabled={examDisabled} saving={examSaving} status={sampleExamsEnabled || syncState === "saving" ? "" : syncMessage}
                 copy={copy} onChange={changeExam} />,
-              settings: <SettingsPage preferences={preferences} active={visiblePage === "settings"} disabled={controlsDisabled}
+              settings: <SettingsPage preferences={preferences} active={visiblePage === "settings"}
+                busy={controlsDisabled} disabled={!pomodoro.ready || pomodoro.connection !== "online"}
                 activityYears={activityYears} planningYears={planningYears} sessionMonths={pomodoro.sessionMonths} monthLabels={monthLabels}
-                status={syncMessage} onSessionMonthsChange={pomodoro.changePlanning} onSave={savePreferences}
+                status={syncMessage} onSave={savePreferences}
+                onRestartTour={restartTour}
+                clickSound={clickSound} onClickSoundChange={changeClickSound}
+                clickVolume={clickVolume} onClickVolumeChange={changeClickVolume}
                 onPreviewSound={pomodoro.previewSound} onPreferenceAction={acknowledgePreferenceAction} />,
             }} />
             {activityDemo && <ActivityDemoPanel settings={sampleSettings} onChange={changeSampleSettings} copy={copy}
