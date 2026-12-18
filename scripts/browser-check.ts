@@ -10,6 +10,7 @@ import { ONBOARDING_SEEN_KEY } from "../src/storage.ts";
 import { ACTIVITY_DEMO_HASH, type StudyPage } from "../src/StudyPages.tsx";
 import { DEFAULT_PREFERENCES, FIRST_ACTIVITY_YEAR, MAX_CYCLE_SESSIONS } from "../src/timer.ts";
 import { checkPomodoro, tracePomodoro } from "./pomodoro-theme.ts";
+import { sliderPreviewBurst } from "./slider-preview.ts";
 
 const base = process.env.DYNTICK_TEST_URL ?? "http://127.0.0.1:18080";
 const output = ".ci-output/screenshots";
@@ -256,10 +257,7 @@ async function chooseLanguage(page: Page, language: string) {
   await ready(page);
   const previous = await page.locator(".app-shell").getAttribute("data-page") as StudyPage;
   await showStudyPage(page, "settings");
-  const previousLanguage = await page.locator("html").getAttribute("lang");
   await chooseMenuOption(page, page.getByTestId("language-selector"), languageLabels[language]);
-  equal(await page.locator("html").getAttribute("lang"), previousLanguage, "Changing the draft language waits for Save preferences");
-  await page.locator(".settings-footer button[type=submit]").click();
   await waitForLanguage(page, language);
   if (previous !== "settings") await showStudyPage(page, previous);
 }
@@ -309,9 +307,10 @@ async function verifySoftSwitches(switches: Locator) {
   })), "Astryx switches use the shared recessed track and raised thumb");
 }
 
-async function verifySwitchFeedback(surface: Locator) {
-  ok(await surface.evaluate((element) => {
-    const track = element.closest("fieldset")!.querySelector(".astryx-switch")!;
+async function verifySwitchFeedback(surface: Locator, switchSelector?: string) {
+  ok(await surface.evaluate((element, selector) => {
+    const track = selector ? document.querySelector(selector)!
+      : element.closest("fieldset")!.querySelector(".astryx-switch")!;
     const previous = track.getAnimations();
     const press = new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerType: "mouse" });
     element.dispatchEvent(press);
@@ -323,7 +322,7 @@ async function verifySwitchFeedback(surface: Locator) {
         return frames.some(frame => typeof frame.translate === "string") &&
           angles.some(angle => angle > 0) && angles.some(angle => angle < 0);
       });
-  }), "Pressing a locked control shakes its switch clockwise and counterclockwise");
+  }, switchSelector), "Pressing a locked control shakes its switch clockwise and counterclockwise");
 }
 
 function countdownSeconds(text: string | null) {
@@ -450,14 +449,18 @@ async function verifyMobileStudyPages(page: Page) {
     await syncDetails.getByRole("button", { name: "Close", exact: true }).tap();
     await page.locator("#sync-storage").waitFor({ state: "hidden" });
     ok(await sync.evaluate((button) => button === document.activeElement), "Closing sync details returns focus to the status button");
-    const position = () => welcome.evaluate((element) => {
-      const bounds = element.getBoundingClientRect();
-      return { x: bounds.left, y: bounds.top + window.scrollY };
-    });
-    const first = await position();
+    await showStudyPage(page, "dashboard");
+    const headingSize = () => welcome.evaluate(title => ({
+      font: parseFloat(getComputedStyle(title).fontSize),
+      left: title.getBoundingClientRect().left,
+    }));
+    const first = await headingSize();
     for (const pageName of ["dashboard", "activity", "planning", "settings", "pomodoro"] as const) {
       await showStudyPage(page, pageName);
-      deepEqual(await position(), first, `The welcome heading stays in place on ${pageName} at ${width}px`);
+      const size = await headingSize();
+      equal(size.left, first.left, `The welcome heading keeps its alignment on ${pageName} at ${width}px`);
+      ok(pageName === "dashboard" ? size.font === first.font : size.font < first.font,
+        `Only internal pages use a smaller welcome heading at ${width}px`);
       ok(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth),
         `${pageName} has no horizontal page scroll at ${width}px`);
       ok(await page.locator(".main-nav").evaluate((nav) => [...nav.querySelectorAll("button")].every((button) =>
@@ -465,6 +468,10 @@ async function verifyMobileStudyPages(page: Page) {
         `All navigation tabs are touch-sized and fit at ${width}px`);
       const panel = page.locator(`#panel-${pageName}`);
       ok(await panel.isVisible(), "The selected tab panel is visible");
+      const headingSizes = await panel.locator("h2:visible").evaluateAll(titles =>
+        titles.map(title => getComputedStyle(title).fontSize));
+      ok(headingSizes.length > 0 && headingSizes.every(size => size === "21px"),
+        `Card titles share a 21px size on ${pageName} at ${width}px`);
       equal(await page.getByRole("tabpanel").count(), 1, "Only the selected tab exposes a tab panel");
       if (pageName === "dashboard") {
         const roadmap = panel.locator(".exam-roadmap");
@@ -602,8 +609,7 @@ async function verifyDesktopNotifications() {
       Reflect.set(globalThis, "dyntickNotificationEvent", "show");
       (Reflect.get(globalThis, "dyntickNotificationLog") as string[]).length = 0;
     });
-    equal((await snapshot()).preferences.notificationsEnabled, false);
-    await page.getByRole("button", { name: "Save preferences", exact: true }).click();
+    await page.locator(".settings-save-feedback[data-saving=false]").waitFor();
     await page.getByText("Preferences saved.", { exact: true }).waitFor();
     await ready(page);
     const state = await snapshot();
@@ -680,7 +686,7 @@ async function verifyResponsiveCycle() {
     for (let sessions = 1; sessions <= MAX_CYCLE_SESSIONS; sessions++) {
       await showStudyPage(page, "settings");
       await page.locator('input[name="longBreakInterval"]').fill(String(sessions));
-      await page.getByRole("button", { name: "Save preferences", exact: true }).click();
+      await page.locator('input[name="longBreakInterval"]').press("Enter");
       await ready(page);
       await showStudyPage(page, "pomodoro");
       const unit = sessions === 1 ? "session" : "sessions";
@@ -749,64 +755,28 @@ async function verifyResponsiveCycle() {
             ok(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top, "Cycle hitboxes must not overlap");
           }
         }
-        ok(await page.getByTestId("cycle-map").evaluate((map, expectedArrows) => {
-          const faces = [...map.querySelectorAll<SVGRectElement>('mask rect[fill="black"]')];
-          const arrows = [...map.querySelectorAll<SVGPathElement>(".cycle-map-arrow")];
+        ok(await page.getByTestId("cycle-map").evaluate((map, phases) => {
+          const arrows = [...map.querySelectorAll(".cycle-map-arrow")];
           const track = map.querySelector<SVGPathElement>(".cycle-map-outline")!;
-          const inverse = track.getScreenCTM()!.inverse();
+          if (arrows.length !== phases * 2) return false;
           const trackLength = track.getTotalLength();
-          return arrows.length === expectedArrows && arrows.length === faces.length && arrows.every((arrow, index) => {
-            const animation = arrow.getAnimations()[0];
-            if (!animation?.effect) return false;
-            const previousTime = animation.currentTime;
-            const duration = Number(animation.effect.getComputedTiming().duration);
-            const delay = Number(animation.effect.getTiming().delay);
-            const style = getComputedStyle(arrow);
-            const start = parseFloat(style.getPropertyValue("--cycle-arrow-start"));
-            const end = parseFloat(style.getPropertyValue("--cycle-arrow-end"));
-            const stroke = parseFloat(style.strokeWidth);
-            const distance = trackLength * (end - start) / 100;
-            if (!(distance > 0) || Math.abs(duration / distance - 160) > 2) return false;
-            const seek = (progress: number) => { animation.currentTime = duration * (1 + progress) + delay; };
-            const exposedStroke = (face: SVGRectElement) => {
-              const radius = face.rx.baseVal.value;
-              const x = face.x.baseVal.value, y = face.y.baseVal.value;
-              const width = face.width.baseVal.value, height = face.height.baseVal.value;
-              const transform = inverse.multiply(arrow.getScreenCTM()!);
-              const length = arrow.getTotalLength();
-              const extent = Math.max(...[0, length / 2, length].map((offset) => {
-                const vertex = arrow.getPointAtLength(offset).matrixTransform(transform);
-                const dx = Math.abs(vertex.x - x - width / 2) - (width / 2 - radius);
-                const dy = Math.abs(vertex.y - y - height / 2) - (height / 2 - radius);
-                return Math.hypot(Math.max(0, dx), Math.max(0, dy));
-              }));
-              return extent + stroke / 2 - radius;
-            };
-            const nextFace = faces[(index + 1) % faces.length];
-            try {
-              seek(.0001);
-              const entry = exposedStroke(faces[index]);
-              seek(.9999);
-              const exit = exposedStroke(nextFace);
-              if (entry < 1.5 || entry > 2.5 || exit < 1.5 || exit > 2.5) return false;
-              return [.25, .5, .75].every((progress) => {
-                seek(progress);
-                const position = parseFloat(getComputedStyle(arrow).offsetDistance);
-                return Math.abs(position - (start + (end - start) * progress)) < .02 &&
-                  exposedStroke(faces[index]) > 0 && exposedStroke(nextFace) > 0;
-              });
-            } finally {
-              animation.currentTime = previousTime;
-            }
+          return arrows.every((arrow, index) => {
+            const timing = arrow.getAnimations()[0]?.effect?.getTiming();
+            if (!timing || typeof timing.delay !== "number" || timing.iterations !== Infinity) return false;
+            const duration = Number(timing.duration);
+            const phase = (index + .5) / arrows.length;
+            return Math.abs(duration / trackLength - 160) < 2 &&
+              Math.abs(-timing.delay / duration - phase) < 1e-5;
           });
-        }, sessions * 2), `One arrow per gap moves at 6.25px/s through a visible handoff for ${sessions} sessions at ${width}px`);
+        }, sessions * 2), `Cycle arrows move clockwise at equal intervals for ${sessions} sessions at ${width}px`);
         if (sessions === MAX_CYCLE_SESSIONS && (width === 320 || width === 1440)) {
           await page.locator(".cycle-panel").screenshot({ path: `${output}/cycle-${width}-6-sessions.png`, animations: "disabled" });
         }
       }
     }
     const cycleArrow = page.locator(".cycle-map-arrow").first();
-    equal(await page.locator(".cycle-map-arrow:visible").count(), 12, "Six sessions render one arrow per gap");
+    const movingArrowCount = await page.locator(".cycle-map-arrow:visible").count();
+    equal(movingArrowCount, MAX_CYCLE_SESSIONS * 4, "The six-session cycle has two arrows per gap in total");
     const arrowStart = await cycleArrow.evaluate((arrow) => {
       const { x, y } = arrow.getBoundingClientRect();
       return { x, y };
@@ -825,6 +795,12 @@ async function verifyResponsiveCycle() {
         .matrixTransform(outline.getCTM()!.inverse());
       return Math.hypot(tip.x - point.x, tip.y - point.y) < 2;
     }), "The moving arrow stays on the cycle outline");
+    const cycleFaces = await page.locator(".cycle-node-face").evaluateAll(faces => faces.map(face => {
+      const { width, height, borderRadius } = getComputedStyle(face);
+      return [width, height, borderRadius];
+    }));
+    ok(cycleFaces.length > 0 && cycleFaces.every(face => face.join() === "45px,45px,12px"),
+      "Focus, pause and coffee buttons share the same 45 × 45 px rounded shape");
     const node = page.locator('.cycle-node[data-mode="shortBreak"]').first();
     const nodeBefore = await node.boundingBox();
     await node.hover();
@@ -848,6 +824,10 @@ async function verifyResponsiveCycle() {
           sound.getPropertyValue(property) === secondary.getPropertyValue(property));
     }), "The sound toggle matches the secondary icon buttons");
     await verifyButtonIconHover(soundButton);
+    const inactiveMode = page.locator('.mode-selector button[aria-pressed="false"]').first();
+    await verifyButtonLabelHover(inactiveMode);
+    equal(await inactiveMode.evaluate(button => getComputedStyle(button).backgroundColor), "rgba(0, 0, 0, 0)",
+      "Hover lifts the timer mode label without filling the button");
     await verifyButtonIconHover(node);
 
     const timerCard = page.locator(".timer-panel");
@@ -940,7 +920,7 @@ async function verifyResponsiveCycle() {
     await page.emulateMedia({ reducedMotion: "reduce" });
     equal(await cycleArrow.evaluate((arrow) => getComputedStyle(arrow).animationName), "none",
       "Cycle arrows stay still with reduced motion");
-    equal(await page.locator(".cycle-map-arrow:visible").count(), 12, "Reduced motion shows the static arrows");
+    equal(await page.locator(".cycle-map-arrow:visible").count(), movingArrowCount, "Reduced motion shows the same arrows in fixed positions");
     const planningTab = page.locator("#tab-planning");
     await planningTab.hover();
     equal(await planningTab.locator(".icon-motion").evaluate((icon) => getComputedStyle(icon).transform), "none");
@@ -1030,7 +1010,7 @@ try {
   });
   const tourOrder = ["settings", "planning", "pomodoro", "activity"] as const;
   for (const [index, section] of tourOrder.entries()) {
-    await tour.getByText(`Step ${index === 0 ? 1 : index + 6} of 9`, { exact: true }).waitFor();
+    await tour.getByText(`Step ${index === 0 ? 1 : index + 5} of 8`, { exact: true }).waitFor();
     equal(new URL(page.url()).hash, `#${tourOrder[index - 1] ?? "dashboard"}`, "The tour waits for the visitor to open the tab");
     const target = page.locator(`#tab-${section}[data-onboarding-target]`);
     await target.waitFor();
@@ -1065,7 +1045,6 @@ try {
       await editor.waitFor({ state: "hidden" });
     }
     if (section === "settings") {
-      await panel.getByRole("button", { name: "Save preferences", exact: true }).waitFor();
       const choices = [
         ["Default planning year", "2025–2026"],
         ["Credit system", "ECTS"],
@@ -1073,14 +1052,14 @@ try {
       ] as const;
       for (const [choiceIndex, [label, option]] of choices.entries()) {
         await nextStep.click();
-        await tour.getByText(`Step ${choiceIndex + 2} of 9`, { exact: true }).waitFor();
+        await tour.getByText(`Step ${choiceIndex + 2} of 8`, { exact: true }).waitFor();
         const setting = panel.getByRole("combobox", { name: label, exact: true });
         await setting.and(highlightedControl).waitFor();
         await verifyTipPlacement();
         await chooseMenuOption(page, setting, option);
       }
       await nextStep.click();
-      await tour.getByText("Step 5 of 9", { exact: true }).waitFor();
+      await tour.getByText("Step 5 of 8", { exact: true }).waitFor();
       equal(new URL(page.url()).hash, "#settings", "Exam periods are explored within Settings");
       const editMonths = panel.getByRole("button", { name: "Edit months for Winter session", exact: true });
       await editMonths.and(highlightedControl).waitFor();
@@ -1092,25 +1071,7 @@ try {
       await tour.waitFor({ state: "hidden" });
       await page.keyboard.press("Escape");
       await sessionEditor.waitFor({ state: "hidden" });
-      await nextStep.click();
-      await tour.getByText("Step 6 of 9", { exact: true }).waitFor();
-      const save = panel.getByRole("button", { name: "Save preferences", exact: true }).and(highlightedControl);
-      await save.waitFor();
-      await verifyTipPlacement();
-      let releaseSave!: () => void;
-      const holdSave = new Promise<void>((resolve) => { releaseSave = resolve; });
-      await page.route("**/api/action", async (route) => {
-        await holdSave;
-        await route.continue();
-      }, { times: 1 });
-      try {
-        await save.click();
-        await panel.getByText("Saving preferences…", { exact: true }).waitFor();
-        equal(await nextStep.count(), 0, "The guide waits for the save to be confirmed");
-      } finally {
-        releaseSave();
-      }
-      await nextStep.waitFor();
+
     }
     await (index === tourOrder.length - 1 ? tour.getByRole("button", { name: "Done", exact: true }) : nextStep).click();
   }
@@ -1120,7 +1081,7 @@ try {
   deepEqual(afterOnboarding.timer, beforeOnboarding.timer, "Visiting Pomodoro leaves the timer intact");
   deepEqual(afterOnboarding.preferences, {
     ...beforeOnboarding.preferences, planningYear: 2025, creditSystem: "ECTS", gradeSystem: "outOf15",
-  }, "Saving during onboarding applies the chosen Planning preferences");
+  }, "Planning preferences are saved automatically during onboarding");
   deepEqual(afterOnboarding.sessionMonths, beforeOnboarding.sessionMonths, "Exploring Exam periods leaves saved session months intact");
   await showStudyPage(page, "dashboard");
   const graduationEstimate = page.getByTestId("dashboard-graduation-base");
@@ -1237,7 +1198,7 @@ try {
   await page.locator("#panel-settings input[name='focusMinutes'][data-onboarding-target]").waitFor();
   await verifyTipPlacement();
   equal(await page.locator(".onboarding-highlight").evaluate((halo) => getComputedStyle(halo, "::after").animationName), "none");
-  await page.locator("#panel-settings").getByRole("button", { name: "Save preferences", exact: true }).waitFor();
+  await page.locator("#panel-settings").getByRole("button", { name: "Hold to restart tutorial", exact: true }).waitFor();
   await tour.getByRole("button", { name: "Exit tour", exact: true }).click();
   await demoPanel.waitFor();
   await page.emulateMedia({ reducedMotion: null });
@@ -1367,7 +1328,6 @@ try {
   await showStudyPage(page, "settings");
   const labSettings = page.locator("#panel-settings");
   await chooseOption(page, "Grade system", "Out of 15", labSettings);
-  await labSettings.getByRole("button", { name: "Save preferences", exact: true }).click();
   await labSettings.getByText("Preferences saved.", { exact: true }).waitFor();
   await ready(page);
   equal((await snapshot()).preferences.gradeSystem, "outOf15");
@@ -1568,6 +1528,20 @@ try {
   await page.screenshot({ path: `${output}/desktop-dark.png`, fullPage: true, animations: "disabled" });
   equal(await page.locator(".brand-mark").evaluate(element => getComputedStyle(element).backgroundColor), "rgba(0, 0, 0, 0)");
   await page.locator(".brand").screenshot({ path: `${output}/brand-dark.png`, animations: "disabled" });
+
+  // Use sample exams to show the populated Dashboard in the README preview.
+  await openDemoPanel();
+  await sampleExamsToggle.click();
+  await showStudyPage(page, "dashboard");
+  await page.getByText("Sample exams active", { exact: true }).waitFor();
+  await page.locator(".exam-roadmap-dates > li").first().waitFor();
+  await page.locator(".grade-trend-point").nth(1).waitFor();
+  await page.mouse.move(0, 0);
+  await page.screenshot({ path: `${output}/dashboard-desktop-dark.png`, fullPage: true, animations: "disabled" });
+  await openDemoPanel();
+  await sampleExamsToggle.click();
+  await showStudyPage(page, "pomodoro");
+
   await page.getByRole("button", { name: "Switch to light theme", exact: true }).click();
   await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
   await ready(page);
@@ -1728,7 +1702,7 @@ try {
   ok(intervalBounds && intervalBounds.width === 165 && intervalBounds.height === 45, "The long break interval input measures 165 × 45 px");
   const savedCycleInterval = (await snapshot()).preferences.longBreakInterval;
   await cycleInterval.fill(String(MAX_CYCLE_SESSIONS + 2));
-  await page.getByRole("button", { name: "Save preferences", exact: true }).click();
+  await cycleInterval.press("Enter");
   const intervalError = pomodoroSettings.getByRole("alert").filter({ hasText: `Enter a whole number from 1 to ${MAX_CYCLE_SESSIONS}.` });
   await intervalError.waitFor();
   ok(await cycleInterval.evaluate((input) => input === document.activeElement), "An invalid interval receives focus");
@@ -1786,11 +1760,100 @@ try {
       general.every((control) => Math.abs(control.top - general[0].top) < 1) &&
       activity.every(matchesColumn) && planning.every(matchesColumn);
   }), "Activity and Planning match the four equal dropdown columns in General");
+  const buttonVolume = page.getByRole("slider", { name: "General volume", exact: true });
+  const clickSound = page.getByRole("switch", { name: "General sound", exact: true });
+  const previousVolume = await buttonVolume.inputValue();
+  equal(previousVolume, "50", "General volume starts at 50% in a new browser");
+  const trackReads = await sliderPreviewBurst(buttonVolume, 30);
+  equal(trackReads, 1, "Rapid pointer input measures the slider track once per animation frame");
+  await buttonVolume.locator("..").locator(".exam-grade-range-preview").filter({ hasText: /^75%$/ })
+    .waitFor({ state: "attached" });
+  equal(await buttonVolume.inputValue(), previousVolume, "Pointer preview leaves the slider value unchanged");
+  await buttonVolume.press("End");
+  equal(await buttonVolume.getAttribute("aria-valuetext"), "100%");
+  equal(await page.evaluate(() => localStorage.getItem("dyntick.click-volume.v1")), "100");
+  await buttonVolume.press("Home");
+  equal(await buttonVolume.getAttribute("aria-valuetext"), "0%");
+  ok(await page.getByRole("button", { name: "Preview sound", exact: true }).isDisabled(),
+    "General volume at zero disables the Pomodoro preview");
+  ok(await page.getByRole("switch", { name: "Sound at the end of each interval", exact: true }).isDisabled(),
+    "General volume at zero disables Pomodoro sound settings");
+  await buttonVolume.press("End");
+  await clickSound.click();
+  ok(await buttonVolume.isDisabled(), "Muting Dyntick also locks the volume slider");
+  const soundGroup = page.getByRole("group", { name: "Sound", exact: true });
+  ok(await soundGroup.getByRole("button", { name: "Preview sound", exact: true }).isDisabled());
+  await verifySwitchFeedback(soundGroup.locator(".."), ".settings-click-sound .astryx-switch");
+  await showStudyPage(page, "pomodoro");
+  const mutedTimerSound = page.locator('.sound-button[aria-pressed="false"]');
+  await mutedTimerSound.locator('[data-icon="muted"]').waitFor();
+  await mutedTimerSound.click();
+  await page.locator('.sound-button[aria-pressed="true"] [data-icon="sound"]').waitFor();
+  await showStudyPage(page, "settings");
+  ok(await clickSound.isChecked(), "Enabling sound from Pomodoro also enables General sound");
+  await page.locator("#tab-settings").focus();
+  await page.evaluate(() => {
+    const frequencies: number[] = [];
+    const start = OscillatorNode.prototype.start;
+    OscillatorNode.prototype.start = function (this: OscillatorNode, when?: number) {
+      frequencies.push(this.frequency.value);
+      return start.call(this, when);
+    };
+    Reflect.set(window, "dyntickClickFrequencies", frequencies);
+    Reflect.set(window, "dyntickRestoreOscillator", () => { OscillatorNode.prototype.start = start; });
+  });
+  try {
+    await showStudyPage(page, "activity");
+    await page.waitForFunction(() => {
+      const frequencies: number[] = Reflect.get(window, "dyntickClickFrequencies");
+      const press = frequencies.findIndex(value => Math.abs(value - 293.66) < .1);
+      const release = frequencies.findIndex(value => Math.abs(value - 196) < .1);
+      return press >= 0 && release > press;
+    });
+  } finally {
+    await page.evaluate(() => Reflect.get(window, "dyntickRestoreOscillator")());
+  }
+  await showStudyPage(page, "settings");
+  await buttonVolume.fill(previousVolume);
   await verifyCenteredFooterLabels(page.locator(".settings-footer"));
   await verifyButtonLabelHover(page.getByRole("button", { name: "Hold to restore defaults", exact: true }));
-  await verifyButtonLabelHover(page.getByRole("button", { name: "Save preferences", exact: true }));
-  await chooseOption(page, "Appearance", "Dark");
-  equal((await snapshot()).preferences.theme, "light", "The appearance dropdown saves with the rest of Settings");
+  const restartTutorial = page.getByRole("button", { name: "Hold to restart tutorial", exact: true });
+  await verifyButtonLabelHover(restartTutorial);
+  const beforeRestart = await snapshot();
+  await restartTutorial.click();
+  equal(await onboarding.isVisible(), false, "A short click does not restart onboarding");
+  await restartTutorial.hover();
+  await page.mouse.down();
+  try {
+    await onboarding.waitFor();
+  } finally {
+    await page.mouse.up();
+  }
+  await onboarding.getByRole("button", { name: "Focus on studying", exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await onboarding.waitFor({ state: "hidden" });
+  equal((await snapshot()).revision, beforeRestart.revision, "Restarting the tutorial does not change saved preferences");
+  let confirmTheme!: () => void;
+  const slowTheme = new Promise<void>(resolve => { confirmTheme = resolve; });
+  await page.route("**/api/action", async (route) => {
+    await slowTheme;
+    await route.continue();
+  }, { times: 1 });
+  try {
+    await chooseOption(page, "Appearance", "Dark");
+    await page.getByText("Saving preferences…", { exact: true }).waitFor();
+    await chooseOption(page, "Hour format", "12-hour AM/PM");
+    equal((await snapshot()).preferences.theme, "light", "The delayed save has not reached the server");
+  } finally {
+    confirmTheme();
+  }
+  await page.locator(".settings-save-feedback[data-saving=false]").waitFor();
+  await page.locator('html[data-theme="dark"]').waitFor({ state: "attached" });
+  const appearanceSaved = (await snapshot()).preferences;
+  equal(appearanceSaved.theme, "dark", "Appearance applies without a separate save");
+  equal(appearanceSaved.hourFormat, "12h", "A different preference is saved even if edited during a slow request");
+  await chooseOption(page, "Hour format", "24-hour");
+  await page.locator(".settings-save-feedback[data-saving=false]").waitFor();
   await page.locator('input[name="focusMinutes"]').fill("29");
   await showStudyPage(page, "activity");
   const historyNote = page.getByText("Study history is stored on your Dyntick server. Devices that open the same installation share this history.", { exact: true });
@@ -1799,8 +1862,8 @@ try {
   await page.keyboard.press("r");
   equal((await snapshot()).timer.endAt, initialDeadline, "Timer shortcuts must not reset from another study page");
   await showStudyPage(page, "settings");
-  equal(await page.locator('input[name="focusMinutes"]').inputValue(), "29", "Unsaved settings survive page changes");
-  equal(await page.getByRole("combobox", { name: "Appearance", exact: true }).textContent(), "Dark", "The selected theme survives page changes before saving");
+  equal(await page.locator('input[name="focusMinutes"]').inputValue(), "29", "Numeric edits save when leaving the field");
+  equal(await page.getByRole("combobox", { name: "Appearance", exact: true }).textContent(), "Dark", "The saved theme persists across pages");
   await page.locator('input[name="focusMinutes"]').focus();
   await page.keyboard.press("ArrowLeft");
   await page.keyboard.press("h");
@@ -2826,8 +2889,7 @@ try {
   await chooseOption(page, "Credit system", "CATS");
   await chooseOption(page, "Grade system", "Out of 30");
   await chooseOption(page, "Date format", "American (mm/dd/yyyy)");
-  equal((await snapshot()).preferences.gradeSystem, "free");
-  await page.getByRole("button", { name: "Save preferences", exact: true }).click();
+  await page.locator(".settings-save-feedback[data-saving=false]").waitFor();
   await ready(page);
   equal((await snapshot()).preferences.gradeSystem, "outOf30");
   await showStudyPage(page, "planning");
@@ -3692,12 +3754,7 @@ try {
   equal(await displayName.inputValue(), "Ada Lovelace");
   const preferredPlanningYear = `${planningYear + 1}–${planningYear + 2}`;
   await chooseOption(page, "Default planning year", preferredPlanningYear);
-  const beforeYearSave = await snapshot();
-  equal(beforeYearSave.preferences.activityYear, null);
-  equal(beforeYearSave.preferences.planningYear, null);
-  await page.getByRole("button", { name: "Save preferences", exact: true }).click();
-  await page.waitForFunction((revision) =>
-    Number(document.querySelector<HTMLElement>(".app-shell")?.dataset.revision) > revision, beforeYearSave.revision);
+  await page.locator(".settings-save-feedback[data-saving=false]").waitFor();
   await ready(page);
   const savedPreferences = (await snapshot()).preferences;
   equal(savedPreferences.displayName, "Ada Lovelace");
@@ -3761,26 +3818,13 @@ try {
   await chooseOption(page, "Grade system", "Free text");
   equal(await shortDuration.inputValue(), "7");
   equal(await longDuration.inputValue(), "12");
+  await page.locator(".settings-save-feedback[data-saving=false]").waitFor();
   const beforeRestore = await snapshot();
   await examPeriods.getByText("Dec–Feb", { exact: true }).waitFor();
   const restoreDefaults = page.getByRole("button", { name: "Hold to restore defaults", exact: true });
   await page.mouse.move(0, 0);
   await restoreDefaults.click();
   await examPeriods.getByText("Dec–Feb", { exact: true }).waitFor();
-  await restoreDefaults.hover();
-  await page.mouse.down();
-  await examPeriods.getByText("Jan–Feb", { exact: true }).waitFor();
-  await verifyHoldFeedbackCleared(restoreDefaults);
-  await page.mouse.up();
-  await page.getByRole("combobox", { name: "Appearance", exact: true }).filter({ hasText: /^Dark$/ }).waitFor();
-  await page.getByRole("combobox", { name: "Date format", exact: true }).filter({ hasText: "European (dd/mm/yyyy)" }).waitFor();
-  await page.getByRole("combobox", { name: "Hour format", exact: true }).filter({ hasText: "24-hour" }).waitFor();
-  await gradeSystemSetting.getByRole("combobox", { name: "Grade system", exact: true }).filter({ hasText: "Out of 30" }).waitFor();
-  await page.getByRole("combobox", { name: "Default activity year", exact: true }).filter({ hasText: "Current year" }).waitFor();
-  await planningSettings.getByRole("combobox", { name: "Default planning year", exact: true })
-    .filter({ hasText: "Current academic year" }).waitFor();
-  deepEqual((await snapshot()).sessionMonths, beforeRestore.sessionMonths, "Restore updates only the Settings draft until saved");
-  const savePreferencesButton = page.getByRole("button", { name: "Save preferences", exact: true });
   const saveFeedback = page.locator('.settings-footer .settings-save-feedback[role="status"]');
   let releaseSave!: () => void;
   const saveGate = new Promise<void>((resolve) => { releaseSave = resolve; });
@@ -3789,10 +3833,14 @@ try {
     await route.continue();
   }, { times: 1 });
   try {
-    await savePreferencesButton.click();
+    await restoreDefaults.hover();
+    await page.mouse.down();
     await saveFeedback.getByText("Saving preferences…", { exact: true }).waitFor();
-    ok(await savePreferencesButton.isDisabled(), "The save button is disabled while the request is pending");
+    await examPeriods.getByText("Jan–Feb", { exact: true }).waitFor();
+    await verifyHoldFeedbackCleared(restoreDefaults);
+    deepEqual((await snapshot()).sessionMonths, beforeRestore.sessionMonths, "The UI waits for the server to confirm the saved defaults");
   } finally {
+    await page.mouse.up();
     releaseSave();
   }
   const savedMessage = saveFeedback.getByText("Preferences saved.", { exact: true });
@@ -3817,10 +3865,6 @@ try {
   equal(afterRestore.preferences.planningYear, null);
   deepEqual(afterRestore.timer, beforeRestore.timer, "Saving defaults preserves the paused timer");
   await savedMessage.waitFor({ state: "detached", timeout: 6500 });
-  await savePreferencesButton.click();
-  await savedMessage.waitFor();
-  await page.locator('input[name="focusMinutes"]').fill(String(DEFAULT_PREFERENCES.focusMinutes + 1));
-  await savedMessage.waitFor({ state: "hidden" });
   await showStudyPage(second, "planning");
   await second.getByRole("combobox", { name: "Academic year", exact: true }).filter({ hasText: currentAcademicYear }).waitFor();
   await mobileWinter.getByText("Jan–Feb", { exact: true }).waitFor();

@@ -260,8 +260,8 @@ export function usePomodoro() {
       value !== preferences[key as keyof Preferences]
     )) as Partial<Preferences>;
     if (!sameTimerDurations(durationProportions, preferences.durationProportions)) patch.durationProportions = durationProportions;
-    if (Object.keys(patch).length === 0 && !sessionMonths) return true;
     if (next.soundEnabled) void audioInstance().unlock();
+    if (Object.keys(patch).length === 0 && !sessionMonths) return true;
     return perform({ type: "preferences", patch, sessionMonths });
   }, [audioInstance, perform, preferences]);
 
@@ -273,6 +273,9 @@ export function usePomodoro() {
   const reset = useCallback(() => perform({ type: "reset" }), [perform]);
   const changeMode = useCallback((mode: Mode) => perform({ type: "mode", mode }), [perform]);
   const changePlanning = useCallback((action: PlanningAction) => perform(action), [perform]);
+  const setAudioVolume = useCallback((level: number) => audioInstance().setVolume(level), [audioInstance]);
+  const playClick = useCallback((phase: "press" | "release") =>
+    audioInstance().tap(phase), [audioInstance]);
   const previewSound = useCallback(async () => {
     const instance = audioInstance();
     const available = await instance.unlock();
@@ -291,6 +294,6 @@ export function usePomodoro() {
     connection, busy, conflict, ready,
     controlsDisabled: !ready || connection !== "online" || busy || pending.current !== null,
     retry: refresh,
-    savePreferences, primaryAction, reset, changeMode, changePlanning, previewSound,
+    savePreferences, primaryAction, reset, changeMode, changePlanning, previewSound, playClick, setAudioVolume,
   };
 }

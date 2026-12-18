@@ -39,30 +39,12 @@ export function cyclePhases(preferences: Preferences, timer: TimerState): CycleP
   return phases;
 }
 
-const CYCLE_FACES = {
-  focus: { width: 38, height: 38, radius: 12 },
-  shortBreak: { width: 32, height: 32, radius: 16 },
-  longBreak: { width: 48, height: 34, radius: 17 },
-} as const;
+const CYCLE_FACE = { width: 45, height: 45, radius: 12 } as const;
 const ARROW_VERTICES = [[-3.5, -3.5], [0, 0], [-3.5, 3.5]] as const;
-const HANDOFF_VISIBLE_STROKE = 2;
 export const CYCLE_ARROW_PATH = `M ${ARROW_VERTICES.map((point) => point.join(" ")).join(" ")}`;
 export const CYCLE_ARROW_STROKE = 2;
 
 type TrackPoint = { x: number; y: number; rotation: number; progress: number };
-type CycleButton = TrackPoint & { face: typeof CYCLE_FACES[Mode] };
-
-function arrowIsAtHandoff(arrow: TrackPoint, { x, y, face }: CycleButton): boolean {
-  const radians = arrow.rotation * Math.PI / 180;
-  const cos = Math.cos(radians), sin = Math.sin(radians);
-  const edge = face.radius - CYCLE_ARROW_STROKE / 2 + HANDOFF_VISIBLE_STROKE;
-  return ARROW_VERTICES.every(([left, top]) => {
-    const dx = Math.abs(arrow.x + left * cos - top * sin - x) - (face.width / 2 - face.radius);
-    const dy = Math.abs(arrow.y + left * sin + top * cos - y) - (face.height / 2 - face.radius);
-    return Math.hypot(Math.max(0, dx), Math.max(0, dy)) <= edge;
-  });
-}
-
 /** Fit a shared ellipse through the phase buttons without overlapping their targets. */
 export function cycleLayout(availableWidth: number, sessions: number) {
   const width = Math.max(1, Math.floor(availableWidth));
@@ -102,38 +84,29 @@ export function cycleLayout(availableWidth: number, sessions: number) {
     const captionWidth = Math.max(0, Math.min(110, width - 112));
     const caption = { left: width / 2 - captionWidth / 2, right: width / 2 + captionWidth / 2, top: height / 2 - 50, bottom: height / 2 + 50 };
     const apart = (a: typeof caption, b: typeof caption) => a.right + 3 <= b.left || b.right + 3 <= a.left || a.bottom + 3 <= b.top || b.bottom + 3 <= a.top;
-    for (let shift = 0; shift < 24; shift++) {
-      const offset = shift / (count * 24);
+    // Prefer a top-centered first session. Use the existing offsets when a
+    // narrower ellipse needs more room for the hit targets or center caption.
+    const top = samples[45].length / length;
+    const shifts = sessions === 4 && height < 380 ? 0 : 24;
+    for (let shift = -1; shift < shifts; shift++) {
+      const offset = shift === -1 ? top : shift / (count * 24);
       const points = Array.from({ length: count }, (_, index) => ({
         ...pointAt(index / count + offset),
-        face: CYCLE_FACES[index === count - 1 ? "longBreak" : index % 2 ? "shortBreak" : "focus"],
+        face: CYCLE_FACE,
       }));
-      const targets = points.map((point, index) => ({
-        left: point.x - (index === count - 1 ? 26 : 22), right: point.x + (index === count - 1 ? 26 : 22),
-        top: point.y - 22, bottom: point.y + 22,
+      const targets = points.map((point) => ({
+        left: point.x - CYCLE_FACE.width / 2, right: point.x + CYCLE_FACE.width / 2,
+        top: point.y - CYCLE_FACE.height / 2, bottom: point.y + CYCLE_FACE.height / 2,
       }));
       if (targets.every((target, index) => apart(target, caption) && targets.slice(index + 1).every(other => apart(target, other)))) {
-        const handoffEdge = (buttonSide: number, gapSide: number, button: CycleButton) => {
-          for (let step = 0; step < 14; step++) {
-            const middle = (buttonSide + gapSide) / 2;
-            if (arrowIsAtHandoff(pointAt(middle), button)) buttonSide = middle;
-            else gapSide = middle;
-          }
-          return buttonSide;
-        };
-        const arrows = points.map((button, index) => {
-          const fromButton = offset + index / count;
-          const toButton = offset + (index + 1) / count;
-          const next = points[(index + 1) % count];
-          // Swap the outgoing tail for the incoming tip while each is still just visible.
-          const from = handoffEdge(fromButton, toButton, button);
-          const to = handoffEdge(toButton, fromButton, next);
-          return { ...pointAt((from + to) / 2), from, to, distance: (to - from) * length };
-        });
+        // A shared period and equal arc-length offsets keep the arrows evenly spaced.
+        const arrowCount = points.length * 2;
+        const arrows: TrackPoint[] = Array.from({ length: arrowCount }, (_, index) =>
+          pointAt((index + .5) / arrowCount));
         const start = samples[0];
         const opposite = samples[180];
         const trackPath = `M ${start.x} ${start.y} A ${rx} ${ry} 0 0 1 ${opposite.x} ${opposite.y} A ${rx} ${ry} 0 0 1 ${start.x} ${start.y} Z`;
-        return { width, height, rx, ry, points, arrows, trackPath };
+        return { width, height, rx, ry, points, arrows, trackPath, length };
       }
     }
   }
