@@ -42,7 +42,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
-      BASELINE: 1197f5efd5e69ab6cddf2953ead8b8404a4125af
+      BASELINE: "4.1.1"
       ENGINE: ${{ matrix.engine }}
       TZ: UTC
     steps:
@@ -69,7 +69,7 @@ jobs:
           fi
       - name: Install the browser on the runner
         run: bun run --bun playwright install --with-deps "$ENGINE"
-      - name: Measure chart and calendar interactions
+      - name: Measure chart, calendar and slider interactions
         if: matrix.engine == 'chromium'
         run: bun run scripts/frontend-benchmark.ts
       - uses: actions/upload-artifact@v7

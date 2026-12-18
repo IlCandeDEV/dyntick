@@ -39,7 +39,10 @@ export const CycleMap = memo(function CycleMap({ preferences, timer, copy }: { p
         <div className="cycle-map-canvas" style={{ height: layout.height }}>
           <svg className="cycle-map-track" width="100%" height={layout.height}
             viewBox={`0 0 ${layout.width} ${layout.height}`} aria-hidden="true"
-            style={{ "--cycle-track-path": `path("${layout.trackPath}")` } as CSSProperties}>
+            style={{
+              "--cycle-track-path": `path("${layout.trackPath}")`,
+              "--cycle-track-length": layout.length,
+            } as CSSProperties}>
             <path className="cycle-map-outline" d={layout.trackPath} />
             <mask id={arrowMask} maskUnits="userSpaceOnUse" x="0" y="0" width={layout.width} height={layout.height}>
               <rect width={layout.width} height={layout.height} fill="white" />
@@ -51,12 +54,7 @@ export const CycleMap = memo(function CycleMap({ preferences, timer, copy }: { p
             <g mask={`url(#${arrowMask})`}>
               {layout.arrows.map((point, index) => (
                 <path key={index} className="cycle-map-arrow" d={CYCLE_ARROW_PATH} strokeWidth={CYCLE_ARROW_STROKE}
-                  style={{
-                    "--cycle-arrow-center": `${100 * point.progress}%`,
-                    "--cycle-arrow-start": `${100 * point.from}%`,
-                    "--cycle-arrow-end": `${100 * point.to}%`,
-                    "--cycle-arrow-distance": point.distance,
-                  } as CSSProperties}
+                  style={{ "--cycle-arrow-phase": point.progress } as CSSProperties}
                   transform={`translate(${point.x} ${point.y}) rotate(${point.rotation})`} />
               ))}
             </g>
