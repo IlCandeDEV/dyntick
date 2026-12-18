@@ -152,12 +152,11 @@ try {
   const reference = process.env.REFERENCE_DIST;
   const failures: unknown[] = [];
   for (const directory of reference ? [reference, "dist"] : ["dist"]) {
-    console.log(engine.name(), browser.version(), directory === reference ? "4.1.0" : "Candidate");
+    console.log(engine.name(), browser.version(), directory === reference ? process.env.BASELINE ?? "Reference" : "Candidate");
     const app = await serveFrontend(directory);
     try {
       for (const run of [
         () => checkPages(app.url, 1440), () => checkPages(app.url, 390), () => checkTour(app.url),
-        // The 4.1.0 reference reproduced the Pomodoro crash in Chromium.
         ...(directory === reference ? [] : [() => checkThemes(app.url)]),
       ]) {
         try {
