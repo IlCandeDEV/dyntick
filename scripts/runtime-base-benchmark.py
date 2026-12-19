@@ -1,4 +1,4 @@
-"""Compare Dyntick production API costs with identical assets on two local Docker images."""
+"""Compare Dyntick production API costs with identical assets on local Docker images."""
 import argparse
 from contextlib import closing, contextmanager
 from http.client import HTTPConnection, HTTPException
@@ -12,11 +12,17 @@ from time import monotonic, perf_counter_ns, sleep
 from uuid import uuid4
 
 PORT = 18086
-ROUNDS = 7
+ROUNDS = 10
 WARMUP_ITERATIONS = 12
 ITERATIONS = 120
 HISTORY_SIZE = 600
-IMAGES = {"Alpine": "dyntick-benchmark:alpine", "Debian Slim": "dyntick-benchmark:debian-slim"}
+LABELS = {
+    "alpine": "Alpine (current base)",
+    "alpine-3.25": "Alpine 3.25",
+    "debian-slim": "Debian Slim",
+    "debian": "Debian standard",
+    "ubuntu": "Ubuntu 26.04 LTS",
+}
 MEASUREMENTS = {
     "Start to healthy (ms)": "startup_ms",
     "Warm idle RSS (MiB)": "idle_rss_mib",
@@ -171,21 +177,31 @@ def main():
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
+    inputs = Path(".ci-output/benchmark-input")
+    bases = json.loads((inputs / "benchmark-bases.json").read_text())
+    images = {variant: f"dyntick-benchmark:{variant}" for variant in LABELS}
+    image_sizes_mib = {
+        variant: int(docker("image", "inspect", "--format", "{{.Size}}", image)) / 1024**2
+        for variant, image in images.items()
+    }
     metadata = {
         "dyntick_source": os.environ["DYNTICK_SOURCE"],
         "architecture": os.environ["ARCHITECTURE"],
-        "bundle_sha256": Path(".ci-output/benchmark-input/benchmark-build.sha256").read_text().split()[0],
-        "alpine_reference": os.environ["ALPINE_REFERENCE"],
-        "debian_slim": os.environ["DEBIAN_SLIM"],
+        "bundle_sha256": (inputs / "benchmark-build.sha256").read_text().split()[0],
+        "bases": bases,
+        "image_sizes_mib": image_sizes_mib,
         "history_entries": HISTORY_SIZE,
         "requests_per_operation_per_round": ITERATIONS,
     }
-    series = {variant: [] for variant in IMAGES}
+    series = {variant: [] for variant in images}
+    variants = list(images)
     for index in range(ROUNDS + 1):
-        order = list(IMAGES) if index % 2 == 0 else list(reversed(IMAGES))
+        # Rotate the measured order so every variant runs in every position equally often.
+        offset = (index - 1) % len(variants) if index else 0
+        order = variants[offset:] + variants[:offset]
         for variant in order:
-            print(f"{'Warm-up' if index == 0 else f'Round {index}/{ROUNDS}'} | {variant}", flush=True)
-            metrics = measure(IMAGES[variant])
+            print(f"{'Warm-up' if index == 0 else f'Round {index}/{ROUNDS}'} | {LABELS[variant]}", flush=True)
+            metrics = measure(images[variant])
             if index:
                 series[variant].append(metrics)
 
@@ -199,14 +215,15 @@ def main():
         "Startup starts at docker start with the image already pulled and ends at the first successful health response.",
         "Memory is the Bun process RSS. Workload memory is the highest RSS observed between request cycles.",
         "Latency includes the HTTP response body over a reused loopback connection.",
+        "Local image size is the uncompressed size reported by Docker.",
         "",
-        "| Metric | Alpine | Debian Slim | Debian Slim delta |",
-        "| --- | ---: | ---: | ---: |",
+        "| Metric | " + " | ".join(LABELS.values()) + " |",
+        "| --- |" + " ---: |" * len(variants),
+        "| Local image size (MiB) | " + " | ".join(f"{image_sizes_mib[variant]:.1f}" for variant in variants) + " |",
     ]
     for label, key in MEASUREMENTS.items():
-        alpine = median(row[key] for row in series["Alpine"])
-        slim = median(row[key] for row in series["Debian Slim"])
-        lines.append(f"| {label} | {alpine:.3f} | {slim:.3f} | {(slim / alpine - 1) * 100:+.1f}% |")
+        values = [median(row[key] for row in series[variant]) for variant in variants]
+        lines.append(f"| {label} | " + " | ".join(f"{value:.3f}" for value in values) + " |")
     summary = "\n".join(lines) + "\n"
     (args.output / "summary.md").write_text(summary)
     (args.output / "results.json").write_text(json.dumps({"metadata": metadata, "rounds": series}, indent=2) + "\n")

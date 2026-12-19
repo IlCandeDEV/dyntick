@@ -13,8 +13,9 @@ permissions:
 env:
   DYNTICK_SOURCE: 0bb60c15315ea40164559c0907c76fa78c7d011d
   DYNTICK_VERSION: "4.2.0"
-  ALPINE_REFERENCE: ghcr.io/ilcandedev/dyntick-runtime:4.1.1@sha256:1280f7e33743fb086505d69422951c79113ffb6396a00b305db8ea924931d7eb
+  ALPINE_REFERENCE: docker.io/oven/bun:1.4.4-alpine@sha256:4cf82f5686b196504fe119db3fcd9185b191f82ece82c40680e597228ec6070a
   DEBIAN_SLIM: docker.io/oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4
+  TRIVY_VERSION: "0.76.2"
 
 jobs:
   build:
@@ -36,12 +37,33 @@ jobs:
           tar -C .ci-output/distribution -cf .ci-output/benchmark-build.tar server.js site
           cd .ci-output
           sha256sum benchmark-build.tar > benchmark-build.sha256
+      - name: Record the same base image indexes for both runners
+        run: |
+          pin_base() {
+            local manifest digest image="$1"
+            manifest=$(docker buildx imagetools inspect "$image" --format '{{json .Manifest}}') || return 1
+            digest=$(jq -er '.digest | select(test("^sha256:[a-f0-9]{64}$"))' <<< "$manifest") || return 1
+            jq -e '([.manifests[].platform | select(.os == "linux") | .architecture] | unique) as $arch | ["amd64", "arm64"] - $arch == []' <<< "$manifest" >/dev/null || return 1
+            printf '%s@%s' "$image" "$digest"
+          }
+          alpine325=$(pin_base docker.io/library/alpine:3.25.1)
+          debian=$(pin_base docker.io/oven/bun:1.4.4-debian)
+          ubuntu=$(pin_base docker.io/library/ubuntu:26.04)
+          jq -n \
+            --arg alpine "$ALPINE_REFERENCE" \
+            --arg alpine325 "$alpine325" \
+            --arg slim "$DEBIAN_SLIM" \
+            --arg debian "$debian" \
+            --arg ubuntu "$ubuntu" \
+            '{"alpine": $alpine, "alpine-3.25": $alpine325, "debian-slim": $slim, "debian": $debian, "ubuntu": $ubuntu}' \
+            > .ci-output/benchmark-bases.json
       - uses: actions/upload-artifact@v7
         with:
           name: runtime-benchmark-build
           path: |
             .ci-output/benchmark-build.tar
             .ci-output/benchmark-build.sha256
+            .ci-output/benchmark-bases.json
           if-no-files-found: error
 
   measure:
@@ -58,7 +80,7 @@ jobs:
             architecture: arm64
             machine: aarch64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     env:
       ARCHITECTURE: ${{ matrix.architecture }}
       MACHINE: ${{ matrix.machine }}
@@ -70,7 +92,7 @@ jobs:
         with:
           name: runtime-benchmark-build
           path: .ci-output/benchmark-input
-      - name: Verify the shared build and prepare the two local benchmark images
+      - name: Verify the shared build and prepare the local benchmark images
         run: |
           test "$(uname -m)" = "$MACHINE"
           cd .ci-output/benchmark-input
@@ -79,27 +101,70 @@ jobs:
           tar -xf benchmark-build.tar -C bundle
           cat >"$RUNNER_TEMP/Dockerfile.benchmark" <<'DOCKERFILE'
           ARG BASE_IMAGE
+          ARG BUN_IMAGE
+          FROM ${BUN_IMAGE} AS bun-source
           FROM ${BASE_IMAGE}
           USER 0
+          ARG PACKAGE_MANAGER
+          RUN if [ "$PACKAGE_MANAGER" = apk ]; then \
+                apk upgrade --no-cache && apk add --no-cache ca-certificates; \
+              else \
+                apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
+                  && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*; \
+              fi
           RUN mkdir -p /benchmark/site /data && chown 1000:1000 /data
+          COPY --from=bun-source /usr/local/bin/bun /usr/local/bin/bun
           COPY site/ /benchmark/site/
           COPY server.js /benchmark/server.js
-          ENV DATABASE_PATH=/data/dyntick.sqlite STATIC_DIRECTORY=/benchmark/site PORT=8080
+          ENV DATABASE_PATH=/data/dyntick.sqlite STATIC_DIRECTORY=/benchmark/site PORT=8080 BUN_RUNTIME_TRANSPILER_CACHE_PATH=0
           WORKDIR /benchmark
           USER 1000:1000
           HEALTHCHECK NONE
           ENTRYPOINT ["bun", "--no-install", "/benchmark/server.js"]
           DOCKERFILE
-          docker build --file "$RUNNER_TEMP/Dockerfile.benchmark" --build-arg "BASE_IMAGE=$ALPINE_REFERENCE" --tag dyntick-benchmark:alpine bundle
-          docker build --file "$RUNNER_TEMP/Dockerfile.benchmark" --build-arg "BASE_IMAGE=$DEBIAN_SLIM" --tag dyntick-benchmark:debian-slim bundle
-          for image in dyntick-benchmark:alpine dyntick-benchmark:debian-slim; do
+          for variant in $(jq -r 'keys_unsorted[]' benchmark-bases.json); do
+            base_image=$(jq -er --arg variant "$variant" '.[$variant]' benchmark-bases.json)
+            case "$variant" in
+              alpine*) package_manager=apk; bun_image="$ALPINE_REFERENCE" ;;
+              *) package_manager=apt; bun_image="$DEBIAN_SLIM" ;;
+            esac
+            image="dyntick-benchmark:$variant"
+            docker build --file "$RUNNER_TEMP/Dockerfile.benchmark" --build-arg "BASE_IMAGE=$base_image" \
+              --build-arg "BUN_IMAGE=$bun_image" --build-arg "PACKAGE_MANAGER=$package_manager" --tag "$image" bundle
             test "$(docker image inspect --format '{{.Architecture}}' "$image")" = "$ARCHITECTURE"
             test "$(docker run --rm --network none --read-only --entrypoint bun "$image" --version)" = "1.4.4"
           done
-      - name: Measure both runtimes on the same runner
+      - name: Measure the runtimes on the same runner
         run: |
           python3 scripts/runtime-base-benchmark.py .ci-output/runtime-benchmark
+      - name: Scan the benchmark images with one Trivy database per runner
+        run: |
+          mkdir -p "$RUNNER_TEMP/trivy" .ci-output/runtime-benchmark/security
+          tarball="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          if [ "$ARCHITECTURE" = arm64 ]; then tarball="trivy_${TRIVY_VERSION}_Linux-ARM64.tar.gz"; fi
+          release="https://github.com/aquasecurity/trivy/releases/download/v$TRIVY_VERSION"
+          cd "$RUNNER_TEMP/trivy"
+          curl --fail --silent --show-error --location --retry 3 "$release/$tarball" -o "$tarball"
+          curl --fail --silent --show-error --location --retry 3 "$release/trivy_${TRIVY_VERSION}_checksums.txt" -o checksums.txt
+          awk -v file="$tarball" '$2 == file' checksums.txt | sha256sum --check --strict
+          tar -xzf "$tarball" trivy
+          ./trivy image --download-db-only
+          cd "$GITHUB_WORKSPACE"
+          summary=.ci-output/runtime-benchmark/security/summary.md
+          printf '## Image scan (%s)\n\n| Image | Unique HIGH | Unique CRITICAL |\n| --- | ---: | ---: |\n' "$ARCHITECTURE" > "$summary"
+          for variant in $(jq -r 'keys_unsorted[]' .ci-output/benchmark-input/benchmark-bases.json); do
+            report=".ci-output/runtime-benchmark/security/$variant.json"
+            "$RUNNER_TEMP/trivy/trivy" image --skip-db-update --scanners vuln --severity HIGH,CRITICAL \
+              --format json --output "$report" "dyntick-benchmark:$variant"
+            jq -r --arg variant "$variant" '
+              [.Results[]?.Vulnerabilities[]?] as $issues |
+              def count_level($level): [$issues[] | select(.Severity == $level) | .VulnerabilityID] | unique | length;
+              "| \($variant) | \(count_level("HIGH")) | \(count_level("CRITICAL")) |"
+            ' "$report" >> "$summary"
+          done
+          cat "$summary" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
+        if: always()
         with:
           name: runtime-benchmark-${{ matrix.architecture }}
           path: .ci-output/runtime-benchmark/
