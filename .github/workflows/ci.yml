@@ -44,7 +44,7 @@ jobs:
         if: inputs.resolve_lock == true
         run: |
           mkdir -p .ci-output/bun-base
-          docker buildx imagetools inspect oven/bun:1.4.4-alpine --format '{{json .Manifest}}' > .ci-output/bun-base/manifest.json
+          docker buildx imagetools inspect oven/bun:1.4.4-slim --format '{{json .Manifest}}' > .ci-output/bun-base/manifest.json
           python3 - <<'PYCODE'
           import json, re
           from pathlib import Path
@@ -55,7 +55,7 @@ jobs:
           assert {"linux/amd64", "linux/arm64"} <= platforms
           for filename, artifact in [("Dockerfile", "Dockerfile"), ("deploy/distribution.Dockerfile", "distribution.Dockerfile")]:
               path = Path(filename)
-              content, count = re.subn(r"oven/bun:1\.4\.4-alpine(?:@sha256:[a-f0-9]{64})?", "oven/bun:1.4.4-alpine@" + digest, path.read_text())
+              content, count = re.subn(r"oven/bun:1\.4\.4-slim(?:@sha256:[a-f0-9]{64})?", "oven/bun:1.4.4-slim@" + digest, path.read_text())
               assert count > 0, filename
               path.write_text(content)
               (Path(".ci-output/bun-base") / artifact).write_text(content)
@@ -159,6 +159,33 @@ jobs:
           docker run --platform linux/arm64 -d --name dyntick-arm64-ci --read-only --mount type=volume,source=dyntick-ci-arm64,target=/data --tmpfs /tmp:rw,noexec,nosuid,size=16m --cap-drop ALL --security-opt no-new-privileges:true -p 127.0.0.1:18081:8080 dyntick-ci:arm64
           curl --fail --silent --show-error --retry 20 --retry-all-errors --retry-delay 1 --retry-max-time 40 http://127.0.0.1:18081/healthz
           python3 scripts/persistence-check.py check http://127.0.0.1:18081 .ci-output/persistence-arm64.json
+      - name: Verify Debian Slim can open an existing Alpine study volume
+        if: steps.image_scan.outcome == 'success'
+        env:
+          PREVIOUS_RUNTIME: ghcr.io/ilcandedev/dyntick-runtime:4.1.1@sha256:1280f7e33743fb086505d69422951c79113ffb6396a00b305db8ea924931d7eb
+        run: |
+          verify_upgrade() {
+            local architecture=$1 candidate=$2
+            local platform="linux/$architecture" container="dyntick-upgrade-$architecture"
+            local proof=".ci-output/upgrade-from-alpine-$architecture.json" image
+            docker pull --platform "$platform" "$PREVIOUS_RUNTIME"
+            for operation in seed check; do
+              image="$candidate"
+              if [ "$operation" = seed ]; then
+                image="$PREVIOUS_RUNTIME"
+              fi
+              docker run --pull never --platform "$platform" -d --name "$container" --read-only \
+                --mount "type=volume,source=$container,target=/data" --tmpfs /tmp:rw,noexec,nosuid,size=16m \
+                --cap-drop ALL --security-opt no-new-privileges:true -p 127.0.0.1:18082:8080 "$image"
+              curl --fail --silent --show-error --retry 20 --retry-all-errors --retry-delay 1 --retry-max-time 40 http://127.0.0.1:18082/healthz
+              python3 scripts/persistence-check.py "$operation" http://127.0.0.1:18082 "$proof"
+              docker stop "$container"
+              docker rm "$container"
+            done
+            docker volume rm "$container"
+          }
+          verify_upgrade amd64 dyntick-ci:latest
+          verify_upgrade arm64 dyntick-ci:arm64
       - name: Candidate Bun lockfile
         if: inputs.resolve_lock == true && always()
         uses: actions/upload-artifact@v7
@@ -198,8 +225,8 @@ jobs:
         run: |
           docker compose -f compose.yaml -f deploy/compose.ci.yaml logs
           docker compose -f compose.yaml -f deploy/compose.ci.yaml down --remove-orphans --volumes
-          docker rm -f dyntick-dev-ci dyntick-arm64-ci || true
-          docker volume rm dyntick-ci-dev dyntick-ci-arm64 || true
+          docker rm -f dyntick-dev-ci dyntick-arm64-ci dyntick-upgrade-amd64 dyntick-upgrade-arm64 || true
+          docker volume rm dyntick-ci-dev dyntick-ci-arm64 dyntick-upgrade-amd64 dyntick-upgrade-arm64 || true
       - name: Enforce production image security gate
         if: always() && steps.image_scan.outcome != 'success'
         run: |

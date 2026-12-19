@@ -27,7 +27,7 @@ class ReleaseComposeTest(unittest.TestCase):
         source_base = [line for line in source.splitlines() if line.startswith("FROM ")][-1].split(" AS ")[0][5:]
         distribution_base = distribution.splitlines()[0][5:]
         self.assertEqual(source_base, distribution_base)
-        self.assertRegex(source_base, r"^oven/bun:1\.4\.4-alpine@sha256:[0-9a-f]{64}$")
+        self.assertRegex(source_base, r"^oven/bun:1\.4\.4-slim@sha256:[0-9a-f]{64}$")
         for dockerfile in [source, distribution]:
             self.assertIn("USER 1000", dockerfile)
             self.assertIn("http://127.0.0.1:8080/healthz", dockerfile)
