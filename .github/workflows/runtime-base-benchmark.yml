@@ -1,0 +1,106 @@
+name: Runtime base benchmark
+
+on:
+  push:
+    branches: [perf/runtime-base-4.2.0]
+    paths:
+      - .github/workflows/runtime-base-benchmark.yml
+      - scripts/runtime-base-benchmark.py
+
+permissions:
+  contents: read
+
+env:
+  DYNTICK_SOURCE: 0bb60c15315ea40164559c0907c76fa78c7d011d
+  DYNTICK_VERSION: "4.2.0"
+  ALPINE_REFERENCE: ghcr.io/ilcandedev/dyntick-runtime:4.1.1@sha256:1280f7e33743fb086505d69422951c79113ffb6396a00b305db8ea924931d7eb
+  DEBIAN_SLIM: docker.io/oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.DYNTICK_SOURCE }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
+      - name: Build Dyntick once for all comparisons
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          python3 scripts/prepare-distribution.py --version "$DYNTICK_VERSION"
+          tar -C .ci-output/distribution -cf .ci-output/benchmark-build.tar server.js site
+          cd .ci-output
+          sha256sum benchmark-build.tar > benchmark-build.sha256
+      - uses: actions/upload-artifact@v7
+        with:
+          name: runtime-benchmark-build
+          path: |
+            .ci-output/benchmark-build.tar
+            .ci-output/benchmark-build.sha256
+          if-no-files-found: error
+
+  measure:
+    name: Compare runtimes (${{ matrix.architecture }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            architecture: amd64
+            machine: x86_64
+          - runner: ubuntu-24.04-arm
+            architecture: arm64
+            machine: aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    env:
+      ARCHITECTURE: ${{ matrix.architecture }}
+      MACHINE: ${{ matrix.machine }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: runtime-benchmark-build
+          path: .ci-output/benchmark-input
+      - name: Verify the shared build and prepare the two local benchmark images
+        run: |
+          test "$(uname -m)" = "$MACHINE"
+          cd .ci-output/benchmark-input
+          sha256sum -c benchmark-build.sha256
+          mkdir bundle
+          tar -xf benchmark-build.tar -C bundle
+          cat >"$RUNNER_TEMP/Dockerfile.benchmark" <<'DOCKERFILE'
+          ARG BASE_IMAGE
+          FROM ${BASE_IMAGE}
+          USER 0
+          RUN mkdir -p /benchmark/site /data && chown 1000:1000 /data
+          COPY site/ /benchmark/site/
+          COPY server.js /benchmark/server.js
+          ENV DATABASE_PATH=/data/dyntick.sqlite STATIC_DIRECTORY=/benchmark/site PORT=8080
+          WORKDIR /benchmark
+          USER 1000:1000
+          HEALTHCHECK NONE
+          ENTRYPOINT ["bun", "--no-install", "/benchmark/server.js"]
+          DOCKERFILE
+          docker build --file "$RUNNER_TEMP/Dockerfile.benchmark" --build-arg "BASE_IMAGE=$ALPINE_REFERENCE" --tag dyntick-benchmark:alpine bundle
+          docker build --file "$RUNNER_TEMP/Dockerfile.benchmark" --build-arg "BASE_IMAGE=$DEBIAN_SLIM" --tag dyntick-benchmark:debian-slim bundle
+          for image in dyntick-benchmark:alpine dyntick-benchmark:debian-slim; do
+            test "$(docker image inspect --format '{{.Architecture}}' "$image")" = "$ARCHITECTURE"
+            test "$(docker run --rm --network none --read-only --entrypoint bun "$image" --version)" = "1.4.4"
+          done
+      - name: Measure both runtimes on the same runner
+        run: |
+          python3 scripts/runtime-base-benchmark.py .ci-output/runtime-benchmark
+      - uses: actions/upload-artifact@v7
+        with:
+          name: runtime-benchmark-${{ matrix.architecture }}
+          path: .ci-output/runtime-benchmark/
+          if-no-files-found: error
