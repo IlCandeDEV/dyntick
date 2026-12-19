@@ -147,19 +147,30 @@ then delete the folder.
 
 ## Project inspect
 
-If you want to inspect the source code, here's a quick reference:
-
-| Area | Source |
-| --- | --- |
-| Main interface and navigation | [src/App.tsx](src/App.tsx), [src/StudyPages.tsx](src/StudyPages.tsx) |
-| Shared client state and timer logic | [src/usePomodoro.ts](src/usePomodoro.ts), [src/timer.ts](src/timer.ts), [src/protocol.ts](src/protocol.ts) |
-| Bun HTTP API and SQLite persistence | [server/app.ts](server/app.ts), [server/db.ts](server/db.ts), [server/index.ts](server/index.ts) |
-| Legacy data import and activity records | [src/storage.ts](src/storage.ts), [src/activity.ts](src/activity.ts) |
-| Locally generated sound | [src/audio.ts](src/audio.ts) |
-| Translations | [src/i18n.ts](src/i18n.ts) |
-| Container and persistent volume | [Dockerfile](Dockerfile), [compose.yaml](compose.yaml) |
-| Dependency versions and lockfile | [package.json](package.json), [bun.lock](bun.lock) |
-| Tests and build/release automation | [tests](tests), [.github/workflows](.github/workflows) |
+<pre>
+dyntick/
+├── <a href="src">src/</a>
+│   ├── <a href="src/App.tsx">App.tsx</a>          # Main interface and navigation
+│   ├── <a href="src/StudyPages.tsx">StudyPages.tsx</a>   # Application pages
+│   ├── <a href="src/usePomodoro.ts">usePomodoro.ts</a>   # Shared client state and timer controls
+│   ├── <a href="src/timer.ts">timer.ts</a>         # Timer and cycle logic
+│   ├── <a href="src/protocol.ts">protocol.ts</a>      # API types shared by client and server
+│   ├── <a href="src/storage.ts">storage.ts</a>       # Legacy browser data
+│   ├── <a href="src/activity.ts">activity.ts</a>      # Study activity records
+│   ├── <a href="src/audio.ts">audio.ts</a>         # Locally generated sound
+│   └── <a href="src/i18n.ts">i18n.ts</a>          # Interface translations
+├── <a href="server">server/</a>
+│   ├── <a href="server/index.ts">index.ts</a>         # Bun server entry point
+│   ├── <a href="server/app.ts">app.ts</a>           # HTTP API
+│   └── <a href="server/db.ts">db.ts</a>            # SQLite persistence
+├── <a href="tests">tests/</a>               # Automated tests
+├── <a href=".github">.github/</a>
+│   └── <a href=".github/workflows">workflows/</a>       # Build, verification and release workflows
+├── <a href="Dockerfile">Dockerfile</a>           # Container build
+├── <a href="compose.yaml">compose.yaml</a>         # Runtime service and persistent volume
+├── <a href="package.json">package.json</a>         # Dependencies and commands
+└── <a href="bun.lock">bun.lock</a>             # Locked dependency versions
+</pre>
 
 
 
