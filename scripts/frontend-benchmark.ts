@@ -2,12 +2,13 @@ import { deepEqual, equal, ok } from "node:assert/strict";
 import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import { chromium, type CDPSession, type Locator, type Page } from "playwright";
 import { nextPaint, openDashboard, serveFrontend } from "./frontend-fixture.ts";
+import { sliderPreviewBurst } from "./slider-preview.ts";
 
 const rounds = 7;
 const moves = 40;
 const keys = 12;
 const browser = await chromium.launch();
-const samples: { build: string; round: number; interaction: string; scriptMs: number; layoutMs: number; layouts: number }[] = [];
+const samples: { build: string; round: number; interaction: string; scriptMs: number; layoutMs: number; layouts: number; trackReads?: number }[] = [];
 
 async function metrics(session: CDPSession) {
   const { metrics } = await session.send("Performance.getMetrics");
@@ -20,17 +21,18 @@ async function measure(build: string, url: string, round: number) {
     const session = await context.newCDPSession(page);
     await session.send("Emulation.setCPUThrottlingRate", { rate: 4 });
     await session.send("Performance.enable");
-    async function record(interaction: string, perform: () => Promise<void>) {
+    async function record(interaction: string, perform: () => Promise<void | number>) {
       await nextPaint(page);
       const before = await metrics(session);
-      await perform();
+      const trackReads = await perform();
       await nextPaint(page);
       const after = await metrics(session);
       const scriptMs = 1000 * (after.ScriptDuration - before.ScriptDuration);
       const layoutMs = 1000 * (after.LayoutDuration - before.LayoutDuration);
       const layouts = after.LayoutCount - before.LayoutCount;
       ok(scriptMs > 0 && layoutMs >= 0 && layouts >= 0, `Invalid performance counters for ${interaction}`);
-      if (round > 0) samples.push({ build, round, interaction, scriptMs, layoutMs, layouts });
+      if (round > 0) samples.push({ build, round, interaction, scriptMs, layoutMs, layouts,
+        trackReads: typeof trackReads === "number" ? trackReads : undefined });
     }
 
     async function sweep(anchor: Locator, radius: number, label: string) {
@@ -66,6 +68,14 @@ async function measure(build: string, url: string, round: number) {
         equal(await page.locator('.activity-cell[aria-pressed="true"]').getAttribute("data-day"), expected);
       }
     });
+    await page.locator("#tab-planning").click();
+    await page.locator("#exam-card-course-0").click();
+    const editor = page.locator("dialog.exam-edit-dialog");
+    const slider = editor.getByRole("slider", { name: "Grade", exact: true });
+    await slider.waitFor();
+    const initialGrade = await slider.inputValue();
+    await record("Grade preview burst", () => sliderPreviewBurst(slider, moves));
+    equal(await slider.inputValue(), initialGrade, "Hovering must not change the grade");
     deepEqual(errors, []);
   } finally {
     await context.close();
@@ -80,8 +90,8 @@ async function center(page: Page, locator: Locator) {
 const builds: (Awaited<ReturnType<typeof serveFrontend>> & { name: string })[] = [];
 try {
   const baseline = process.env.REFERENCE_DIST;
-  builds.push({ name: "4.1.0", ...await serveFrontend(baseline ?? "dist") });
-  if (baseline) builds.push({ name: "Candidate", ...await serveFrontend("dist") });
+  if (baseline) builds.push({ name: process.env.BASELINE ?? "Reference", ...await serveFrontend(baseline) });
+  builds.push({ name: "Candidate", ...await serveFrontend("dist") });
   for (let round = 0; round <= rounds; round++) {
     // Drop the warm-up and alternate paired trials on the same runner.
     for (const build of round % 2 ? builds : [...builds].reverse()) {
@@ -101,15 +111,17 @@ for (const interaction of new Set(samples.map(sample => sample.interaction))) {
     equal(group.length, rounds);
     const median = (metric: "scriptMs" | "layoutMs" | "layouts") =>
       group.map(sample => sample[metric]).sort((a, b) => a - b)[Math.floor(rounds / 2)];
-    rows.push(`| ${interaction} | ${name} | ${median("scriptMs").toFixed(2)} | ${median("layoutMs").toFixed(2)} | ${median("layouts")} |`);
+    const reads = group.flatMap(sample => sample.trackReads === undefined ? [] : [sample.trackReads]);
+    reads.sort((a, b) => a - b);
+    rows.push(`| ${interaction} | ${name} | ${median("scriptMs").toFixed(2)} | ${median("layoutMs").toFixed(2)} | ${median("layouts")} | ${reads[Math.floor(reads.length / 2)] ?? "—"} |`);
   }
 }
 const summary = [
   "## Frontend interaction costs", "",
   `Chromium ${browser.version()}, 4× CPU slowdown, 1440×900, reduced motion, 6,000 sessions, 48 exams.`,
-  `Median totals across ${rounds} runs per build. Each chart uses ${moves} pointer moves. Calendar uses ${keys} key presses.`,
+  `Median totals across ${rounds} runs per build. Each chart uses ${moves} pointer moves. Calendar uses ${keys} key presses. Grade preview uses a synthetic burst of ${moves} pointer events in one frame.`,
   "Script and layout times are Chromium CPU counters for the entire interaction sequence.", "",
-  "| Interaction | Build | Script (ms) | Layout (ms) | Layouts |", "|---|---|---:|---:|---:|", ...rows, "",
+  "| Interaction | Build | Script (ms) | Layout (ms) | Layouts | Track reads |", "|---|---|---:|---:|---:|---:|", ...rows, "",
 ].join("\n");
 const output = ".ci-output/frontend-measurements";
 await mkdir(output, { recursive: true });

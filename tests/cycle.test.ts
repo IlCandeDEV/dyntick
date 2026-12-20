@@ -77,17 +77,24 @@ test("responsive cycles show every target without overflow or overlapping hitbox
       const layout = cycleLayout(width, sessions);
       equal(layout.width, width);
       equal(layout.points.length, sessions * 2);
-      equal(layout.arrows.length, layout.points.length);
-      for (const [index, arrow] of layout.arrows.entries()) {
-        const from = (arrow.from - layout.points[index].progress + 1) % 1;
-        const to = from + (arrow.to - arrow.from);
-        ok(from > 0 && to > from && to < 1 / layout.points.length && arrow.distance > 0,
-          "Each arrow advances once from its preceding button to its following button");
+      if (sessions === 4) {
+        const focusPoints = layout.points.filter((_, index) => index % 2 === 0);
+        const expected = [[width / 2, 28], [width - 28, layout.height / 2],
+          [width / 2, layout.height - 28], [28, layout.height / 2]];
+        for (const [index, point] of focusPoints.entries()) {
+          ok(Math.hypot(point.x - expected[index][0], point.y - expected[index][1]) < 0.1,
+            "The four focus sessions sit at the cardinal points");
+        }
       }
-      const targets = layout.points.map((point, index) => ({
-        left: point.x - (index === layout.points.length - 1 ? 26 : 22),
-        right: point.x + (index === layout.points.length - 1 ? 26 : 22),
-        top: point.y - 22, bottom: point.y + 22,
+      equal(layout.arrows.length, layout.points.length * 2);
+      for (const [index, arrow] of layout.arrows.entries()) {
+        ok(Math.abs(arrow.progress - (index + .5) / layout.arrows.length) < 1e-8,
+          "The arrows divide the full ellipse into equal arc-length intervals");
+      }
+      const targets = layout.points.map((point) => ({
+        left: point.x - 22.5,
+        right: point.x + 22.5,
+        top: point.y - 22.5, bottom: point.y + 22.5,
       }));
       for (let index = 0; index < targets.length; index++) {
         const a = targets[index];

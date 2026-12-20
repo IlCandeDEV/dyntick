@@ -12,21 +12,28 @@ At some point I thought that maybe other people would take advantage of this too
 
 ## Preview
 
-![Dyntick 4.1.1 Pomodoro tab in the light theme](docs/screenshots/pomodoro-v4.1.1-light.png)
+<details open>
+<summary>Dyntick screenshots</summary>
 
-*Pomodoro · Light theme · Dyntick 4.1.1*
+![Dyntick 4.2.0 Dashboard tab in the dark theme](docs/screenshots/dashboard-v4.2.0-dark.png)
 
-![Dyntick 4.1.1 Pomodoro tab in the dark theme](docs/screenshots/pomodoro-v4.1.1-dark.png)
+*Dashboard · Dark theme · Dyntick 4.2.0*
 
-*Pomodoro · Dark theme · Dyntick 4.1.1*
+![Dyntick 4.2.0 Pomodoro tab in the light theme](docs/screenshots/pomodoro-v4.2.0-light.png)
 
-![Dyntick 4.1.1 Activity tab in the dark theme](docs/screenshots/activity-v4.1.1-dark.png)
+*Pomodoro · Light theme · Dyntick 4.2.0*
 
-*Activity · Dark theme · Dyntick 4.1.1*
+![Dyntick 4.2.0 Pomodoro tab in the dark theme](docs/screenshots/pomodoro-v4.2.0-dark.png)
 
+*Pomodoro · Dark theme · Dyntick 4.2.0*
 
-You can find old version preview screenshots in [this folder](docs/screenshots).
+![Dyntick 4.2.0 Activity tab in the dark theme](docs/screenshots/activity-v4.2.0-dark.png)
 
+*Activity · Dark theme · Dyntick 4.2.0*
+
+</details>
+
+[Screenshots from previous versions](docs/screenshots)
 
 ## Features
 
@@ -55,7 +62,9 @@ You can find old version preview screenshots in [this folder](docs/screenshots).
 
 ### Settings and onboarding
 
-- Follow an interactive setup tour and personalize the welcome message with your name.
+- Follow the interactive setup tour or restart it from Settings with a press and hold.
+- Personalize the welcome message with your name. Preferences save automatically as you edit.
+- Adjust or mute all Dyntick sounds in General settings. Sound and volume are saved for this browser.
 - Choose your default Activity and Planning years, date and time formats, and whether the week starts on Monday or Sunday.
 - Use English by default or save Italian, German, or Spanish as your language. Switching languages preserves active and paused timers.
 
@@ -68,7 +77,7 @@ You can find old version preview screenshots in [this folder](docs/screenshots).
 ## Install
 
 1. Install [Docker Desktop](https://docs.docker.com/desktop/) on macOS or Windows. On Linux, install [Docker Engine](https://docs.docker.com/engine/install/) and the [Docker Compose plugin](https://docs.docker.com/compose/install/linux/). Check that `docker compose version` works.
-2. Create and enter a folder for Dyntick. Save the [Compose file from main](compose.yaml) as `compose.yaml` to follow the latest stable image, or use the [4.1.1 release attachment](https://github.com/IlCandeDEV/dyntick/releases/download/4.1.1/compose.yaml) to pin that version.
+2. Create and enter a folder for Dyntick. Save the [Compose file from main](compose.yaml) as `compose.yaml` to follow the latest stable image, or use the [4.2.0 release attachment](https://github.com/IlCandeDEV/dyntick/releases/download/4.2.0/compose.yaml) to pin that version.
 3. Start Dyntick from that folder.
 
    ```sh
@@ -101,10 +110,10 @@ Compose pulls the configured prebuilt image and waits for the container to becom
 To select a specific version, add the following to the `.env` file next to `compose.yaml` and run the same command.
 
 ```dotenv
-DYNTICK_VERSION=4.1.1
+DYNTICK_VERSION=4.2.0
 ```
 
-The version stays pinned until you change the setting. The release attachment defaults to 4.1.1, so if you started with that file, set `DYNTICK_VERSION=latest` to follow stable releases.
+The version stays pinned until you change the setting. The release attachment defaults to 4.2.0, so if you started with that file, set `DYNTICK_VERSION=latest` to follow stable releases.
 
 ## How to Backup the database
 

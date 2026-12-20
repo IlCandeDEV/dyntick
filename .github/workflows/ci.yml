@@ -8,12 +8,12 @@ on:
     inputs:
       version:
         description: Distribution version
-        default: "4.1.1"
+        default: "4.2.0"
         type: string
   workflow_call:
     inputs:
       version:
-        default: "4.1.1"
+        default: "4.2.0"
         type: string
       resolve_lock:
         description: Bootstrap a candidate Bun lockfile on the runner; never publish this run
@@ -29,7 +29,7 @@ jobs:
     timeout-minutes: 30
     env:
       PORT: "18080"
-      DYNTICK_VERSION: ${{ inputs.version || '4.1.1' }}
+      DYNTICK_VERSION: ${{ inputs.version || '4.2.0' }}
     steps:
       - uses: actions/checkout@v7
       - name: Verify the source excludes local development files
@@ -106,14 +106,6 @@ jobs:
           python3 scripts/smoke.py http://127.0.0.1:18083
           test "$(docker exec dyntick-dev-ci id -u)" = 1000
           docker exec dyntick-dev-ci bun -e 'if (!(await fetch("http://127.0.0.1:8080/healthz")).ok) process.exit(1)'
-      - name: Build and run the arm64 production image
-        run: |
-          docker buildx build --platform linux/arm64 --load -t dyntick-ci:arm64 .ci-output/distribution
-          docker run --platform linux/arm64 -d --name dyntick-arm64-ci --read-only --mount type=volume,source=dyntick-ci-arm64,target=/data --tmpfs /tmp:rw,noexec,nosuid,size=16m --cap-drop ALL --security-opt no-new-privileges:true -p 127.0.0.1:18081:8080 dyntick-ci:arm64
-          curl --fail --silent --show-error --retry 20 --retry-all-errors --retry-delay 1 --retry-max-time 40 http://127.0.0.1:18081/healthz
-          python3 scripts/smoke.py http://127.0.0.1:18081
-          test "$(docker exec dyntick-arm64-ci id -u)" = 1000
-          docker exec dyntick-arm64-ci bun -e 'if (!(await fetch("http://127.0.0.1:8080/healthz")).ok) process.exit(1)'
       - name: Validate Compose and start production container
         id: production_compose
         run: |
@@ -121,8 +113,23 @@ jobs:
           docker compose -f compose.yaml -f deploy/compose.ci.yaml up -d --no-build --pull never --wait --wait-timeout 60
           python3 scripts/smoke.py http://127.0.0.1:18080
           test "$(docker compose -f compose.yaml -f deploy/compose.ci.yaml exec -T dyntick id -u)" = 1000
+      - name: Install a browser on the GitHub runner only
+        run: bun run --bun playwright install --with-deps chromium
+      - name: Verify real interface and capture desktop/mobile screenshots
+        run: bun run test:browser
+      - name: Build and run the arm64 production image
+        id: production_arm64
+        if: always() && steps.production_compose.outcome == 'success'
+        run: |
+          docker buildx build --platform linux/arm64 --load -t dyntick-ci:arm64 .ci-output/distribution
+          docker run --platform linux/arm64 -d --name dyntick-arm64-ci --read-only --mount type=volume,source=dyntick-ci-arm64,target=/data --tmpfs /tmp:rw,noexec,nosuid,size=16m --cap-drop ALL --security-opt no-new-privileges:true -p 127.0.0.1:18081:8080 dyntick-ci:arm64
+          curl --fail --silent --show-error --retry 20 --retry-all-errors --retry-delay 1 --retry-max-time 40 http://127.0.0.1:18081/healthz
+          python3 scripts/smoke.py http://127.0.0.1:18081
+          test "$(docker exec dyntick-arm64-ci id -u)" = 1000
+          docker exec dyntick-arm64-ci bun -e 'if (!(await fetch("http://127.0.0.1:8080/healthz")).ok) process.exit(1)'
       - name: Scan the production image with the current vulnerability database
         id: image_scan
+        if: always() && steps.production_arm64.outcome == 'success'
         continue-on-error: true
         env:
           TRIVY_VERSION: "0.76.2"
@@ -140,12 +147,8 @@ jobs:
           for image in dyntick-ci:latest dyntick-ci:arm64 dyntick-dev-ci:latest; do
             "$RUNNER_TEMP/trivy/trivy" image --scanners vuln --severity HIGH,CRITICAL --exit-code 1 "$image"
           done
-      - name: Install a browser on the GitHub runner only
-        run: bun run --bun playwright install --with-deps chromium
-      - name: Verify real interface and capture desktop/mobile screenshots
-        run: bun run test:browser
       - name: Verify SQLite survives container recreation on both platforms
-        if: always() && steps.production_compose.outcome == 'success'
+        if: always() && steps.production_arm64.outcome == 'success'
         run: |
           python3 scripts/persistence-check.py seed http://127.0.0.1:18080 .ci-output/persistence-compose.json
           docker compose -f compose.yaml -f deploy/compose.ci.yaml up -d --force-recreate --no-build --pull never --wait --wait-timeout 90

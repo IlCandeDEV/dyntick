@@ -1,4 +1,5 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type PointerEvent } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import { RangeSlider } from "./RangeSlider.tsx";
 import { Button } from "@astryxdesign/core/Button";
 import { Switch } from "@astryxdesign/core/Switch";
 import { closeDialog, openDialog } from "./dialogMotion.ts";
@@ -32,10 +33,6 @@ export type ExamEditorOptions = {
 
 export const SESSION_ICONS: Record<ExamSession, IconName> = { winter: "snow", summer: "waves", resit: "lifebuoy" };
 
-function gradeRangePercent(position: number, max: number): string {
-  return `${100 * (position - NO_GRADE_POSITION) / (max - NO_GRADE_POSITION)}%`;
-}
-
 export function ExamEditor({ editor, exams, currentExam, creditSystem, gradeSystem, sessionMonths, dateFormat, messages, today, weekStart, disabled: unavailable, saving, status, onChange, onDismiss }: ExamEditorOptions & {
   editor: ExamEditorDraft;
   exams: readonly Exam[];
@@ -50,13 +47,11 @@ export function ExamEditor({ editor, exams, currentExam, creditSystem, gradeSyst
   const confirmQuestion = useRef<HTMLParagraphElement>(null);
   const honoursLabel = useRef<HTMLLabelElement>(null);
   const honoursInput = useRef<HTMLInputElement>(null);
-  const gradeTrack = useRef<HTMLDivElement>(null);
   const completionFeedback = useSwitchFeedback();
   const [name, setName] = useState(exam.name);
   const [sessionChoice, setSessionChoice] = useState({ session: exam.session, date: exam.examDate });
   const [completed, setCompleted] = useState(exam.completed ?? false);
   const [gradeInput, setGradeInput] = useState(exam.grade ?? "");
-  const [gradePreview, setGradePreview] = useState<number | null>(null);
   const [editingGrade, setEditingGrade] = useState(false);
   const [creditInput, setCreditInput] = useState(String(exam.credits));
   // Keep the formats of in-progress entries if Settings is edited on another device.
@@ -81,14 +76,6 @@ export function ExamEditor({ editor, exams, currentExam, creditSystem, gradeSyst
   const originalGrade = exam.grade ?? null;
   const enteredGrade = parseExamGrade(gradeInput, inputGradeSystem);
   const gradeRange = inputGradeSystem === "free" ? null : examGradeRange(inputGradeSystem, enteredGrade);
-  const tickCount = gradeRange ? gradeRange.max - NO_GRADE_POSITION + 1 : 0;
-  const gradeTicks = useMemo(() => Array.from({ length: tickCount }, (_, index) => <span key={index} />), [tickCount]);
-  const gradeRangeStyle = gradeRange ? {
-    "--grade-range-fill": gradeRangePercent(gradeRange.position, gradeRange.max),
-    "--grade-range-preview": gradePreview === null ? undefined : gradeRangePercent(gradePreview, gradeRange.max),
-  } as CSSProperties : undefined;
-  const previewGrade = gradeRange && gradePreview !== null
-    ? parseExamGrade(examGradeFromPosition(gradeRange.system, gradePreview), gradeRange.system) : null;
   const withHonours = inputGradeSystem === "outOf30" && enteredGrade === "30L";
   const pointScale = isPointGradeSystem(inputGradeSystem);
   const shownGrade = withHonours ? "30/30" : pointScale && !editingGrade ? enteredGrade ?? gradeInput : gradeInput;
@@ -108,19 +95,6 @@ export function ExamEditor({ editor, exams, currentExam, creditSystem, gradeSyst
     (submitted.grade === undefined || submitted.grade === (currentExam.grade ?? null));
   const shouldDismiss = creating === Boolean(currentExam) || Boolean(savedEdit);
   const disabled = unavailable || shouldDismiss;
-
-  const previewGradeAtPointer = (event: PointerEvent<HTMLInputElement>) => {
-    if (event.pointerType === "touch") {
-      setGradePreview(null);
-      return;
-    }
-    if (!gradeRange || !gradeTrack.current) return;
-    // The thumb travels between the inset ends of the visible track.
-    const { left, width } = gradeTrack.current.getBoundingClientRect();
-    if (width <= 0) return;
-    const fraction = Math.max(0, Math.min(1, (event.clientX - left) / width));
-    setGradePreview(NO_GRADE_POSITION + Math.round(fraction * (gradeRange.max - NO_GRADE_POSITION)));
-  };
 
   useLayoutEffect(() => {
     const element = dialog.current;
@@ -278,23 +252,12 @@ export function ExamEditor({ editor, exams, currentExam, creditSystem, gradeSyst
                   const deleting = (event.nativeEvent as InputEvent).inputType?.startsWith("delete");
                   if (deleting || acceptsExamGradeInput(next, inputGradeSystem)) setGradeInput(next);
                 }} />
-              {gradeRange && <div className="exam-grade-range" style={gradeRangeStyle}>
-                <input type="range" min={NO_GRADE_POSITION} max={gradeRange.max} step={1} value={gradeRange.position}
-                  disabled={!completed} aria-label={copy.examGrade}
-                  aria-valuetext={withHonours ? `30 ${copy.examGradeHonours}` : enteredGrade ?? copy.noExamGrade}
-                  onPointerEnter={previewGradeAtPointer} onPointerMove={previewGradeAtPointer}
-                  onPointerCancel={() => setGradePreview(null)}
-                  onChange={(event) => setGradeInput(examGradeFromPosition(gradeRange.system, event.currentTarget.valueAsNumber))} />
-                <div ref={gradeTrack} className="exam-grade-range-visual" aria-hidden="true">
-                  <div className="exam-grade-range-ticks" data-dense={gradeRange.system === "percentage" || undefined}>{gradeTicks}</div>
-                  <div className="exam-grade-range-thumb">
-                    <span className="exam-grade-range-tooltip">{enteredGrade ?? copy.noExamGrade}</span>
-                  </div>
-                  {gradePreview !== null && <span className="exam-grade-range-tooltip exam-grade-range-preview">
-                    {previewGrade ?? copy.noExamGrade}
-                  </span>}
-                </div>
-              </div>}
+              {gradeRange && <RangeSlider label={copy.examGrade} min={NO_GRADE_POSITION} max={gradeRange.max}
+                value={gradeRange.position} disabled={!completed} dense={gradeRange.system === "percentage"}
+                displayText={enteredGrade ?? copy.noExamGrade}
+                valueText={withHonours ? `30 ${copy.examGradeHonours}` : enteredGrade ?? copy.noExamGrade}
+                format={(position) => parseExamGrade(examGradeFromPosition(gradeRange.system, position), gradeRange.system) ?? copy.noExamGrade}
+                onChange={(position) => setGradeInput(examGradeFromPosition(gradeRange.system, position))} />}
             </div>
           </div>
           {invalidGrade && <p id="exam-grade-hint" className="field-hint">{copy.examGradeErrors[inputGradeSystem]}</p>}
