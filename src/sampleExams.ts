@@ -1,7 +1,7 @@
 import { localDayKey } from "./activity.ts";
 import {
-  examGradeFromPosition, examSessionForDate, isExamDate, isExamSession, isGradeSystem, isPlanningYear, LETTER_GRADES,
-  MAX_EXAM_CREDITS, MAX_EXAM_GRADE_LENGTH, MAX_EXAM_NAME_LENGTH, reorderExams, type Exam, type ExamAction, type GradeSystem, type SessionMonths,
+  examGradeFromPosition, examSessionForDate, isExamAttempt, isExamDate, isExamSession, isGradeSystem, isPlanningYear, LETTER_GRADES,
+  MAX_EXAM_CREDITS, MAX_EXAM_GRADE_LENGTH, MAX_EXAM_NAME_LENGTH, recordExamResult, reorderExams, type Exam, type ExamAction, type GradeSystem, type SessionMonths,
 } from "./planning.ts";
 import { SAMPLE_PRESETS, type SamplePreset } from "./sampleActivity.ts";
 
@@ -47,13 +47,13 @@ export function createSampleExams(today: string, academicYear: number, sessionMo
   const topGradeIndex = sampleGrades.outOf30.length - 1;
   const examples = [
     ["Calculus", 9, 6, 0],
-    ["Physics", 6, 10, -32],
+    ["Physics", 6, 10, -32, [-45]],
     ["Economics", 9, null, 0],
-    ["Computer Science", 12, 13, -20],
-    ["Statistics", 6, 8, -8],
+    ["Computer Science", 12, 13, -20, [-42, -27]],
+    ["Statistics", 6, 8, -8, [-40]],
     ["Linear Algebra", 6, null, 0],
     ["Computer Networks", 6, null, 9],
-    ["Machine Learning", 9, null, 23],
+    ["Machine Learning", 9, null, 23, [-24]],
     ["Academic Writing", 3, null, null],
   ] as const;
   const extraSubjects = ["Design", "Engineering", "Chemistry", "History", "Biology", "Languages"];
@@ -67,7 +67,7 @@ export function createSampleExams(today: string, academicYear: number, sessionMo
     const id = `lab-sample-exam-${index + 1}`;
     const extra = index - examples.length;
     const distance = 1 + (index * 11) % 42;
-    const [name, credits, gradeIndex, offset] = examples[index] ?? ([
+    const [name, credits, gradeIndex, offset, failedOffsets = []] = examples[index] ?? ([
       `${extraSubjects[extra % extraSubjects.length]} ${Math.floor(extra / extraSubjects.length) + 1}`,
       sampleCredits[extra % sampleCredits.length],
       index % 3 === 2 ? null : index * 5 % 13,
@@ -83,10 +83,14 @@ export function createSampleExams(today: string, academicYear: number, sessionMo
       const dates = Array.from({ length: 13 }, (_, day) => dateAt(start + day));
       examDate = pickDifferent(dates, previous?.examDate);
     }
+    const attempts = failedOffsets.map((day, attempt) => ({
+      id: `${id}-attempt-${attempt + 1}`, date: dateAt(day), outcome: "notPassed" as const, grade: null,
+    }));
     return {
       id, name, academicYear, examDate, completed, session: examSessionForDate(examDate, sessionMonths),
       credits: previousById ? pickDifferent(sampleCredits, previous?.credits) : credits,
       grade,
+      ...(attempts.length ? { attempts } : {}),
     };
   });
 }
@@ -96,10 +100,15 @@ export function applySampleExamAction(exams: readonly Exam[], action: ExamAction
     case "exam.create": {
       const { credits = 0, examDate = null, completed = false, grade = null, ...exam } = action.exam;
       if (exams.some(({ id }) => id === exam.id)) return exams;
-      return [...exams, { ...exam, credits, examDate, completed, grade }];
+      const created = { ...exam, credits, examDate, completed, grade };
+      return [...exams, action.result ? recordExamResult(created, action.result) ?? created : created];
     }
     case "exam.update":
-      return exams.map((exam) => exam.id === action.id ? { ...exam, ...action.patch } : exam);
+      return exams.map((exam) => {
+        if (exam.id !== action.id) return exam;
+        const updated = { ...exam, ...action.patch };
+        return action.result ? recordExamResult(updated, action.result) ?? exam : updated;
+      });
     case "exam.reorder":
       return reorderExams(exams, action.id, action.beforeId);
     case "exam.delete":
@@ -109,13 +118,14 @@ export function applySampleExamAction(exams: readonly Exam[], action: ExamAction
 
 function isSampleExam(value: unknown): value is Exam {
   if (!value || typeof value !== "object") return false;
-  const { id, name, academicYear, credits, session, examDate, completed, grade } = value as Partial<Exam>;
+  const { id, name, academicYear, credits, session, examDate, completed, grade, attempts } = value as Partial<Exam>;
   return typeof id === "string" && id.length > 0 &&
     typeof name === "string" && name.trim().length > 0 && name.length <= MAX_EXAM_NAME_LENGTH &&
     isPlanningYear(academicYear) && (session === null || isExamSession(session)) &&
     typeof credits === "number" && Number.isInteger(credits) && credits >= 0 && credits <= MAX_EXAM_CREDITS &&
     (examDate === null || isExamDate(examDate)) && typeof completed === "boolean" &&
-    (grade === null || (typeof grade === "string" && grade.length <= MAX_EXAM_GRADE_LENGTH));
+    (grade === null || (typeof grade === "string" && grade.length <= MAX_EXAM_GRADE_LENGTH)) &&
+    (attempts === undefined || (Array.isArray(attempts) && attempts.every(isExamAttempt)));
 }
 
 export function readSampleExams(): SampleExamSettings {

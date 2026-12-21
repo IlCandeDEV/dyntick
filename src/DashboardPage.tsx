@@ -2,6 +2,7 @@ import { memo, useMemo, type ReactNode } from "react";
 import { interpolate } from "./chart.ts";
 import type { ExamEditorOptions } from "./ExamEditor.tsx";
 import { ExamRoadmap } from "./ExamRoadmap.tsx";
+import { ExamHistory } from "./ExamHistory.tsx";
 import { GradeTrendCard } from "./GradeTrendCard.tsx";
 import { Icon } from "./Icons.tsx";
 import type { Messages } from "./i18n.ts";
@@ -80,5 +81,6 @@ export const DashboardPage = memo(function DashboardPage({ exams, active, childr
     <ExamRoadmap exams={exams} active={active} {...editorOptions} />
     <GradeTrendCard key={trendSystem} active={active} points={progress.gradeTrend} system={trendSystem}
       dateFormat={editorOptions.dateFormat} messages={copy} />
+    <ExamHistory exams={exams} active={active} today={editorOptions.today} dateFormat={editorOptions.dateFormat} messages={copy} />
   </div>;
 });

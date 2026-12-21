@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { mkdirSync, chmodSync } from "node:fs";
 import { dirname } from "node:path";
 import { emptyActivity, mergeActivity, recordCompletion, type RecordedBreak, type StudyActivity } from "../src/activity.ts";
-import { DEFAULT_SESSION_MONTHS, EXAM_SESSIONS, MAX_EXAM_CREDITS, reorderExams, type Exam, type ExamMonth, type ExamSession, type PlanningAction } from "../src/planning.ts";
+import { DEFAULT_SESSION_MONTHS, EXAM_SESSIONS, MAX_EXAM_CREDITS, recordExamResult, reorderExams, type Exam, type ExamAttempt, type ExamMonth, type ExamSession, type PlanningAction } from "../src/planning.ts";
 import { snapshotVersion, type Action, type Snapshot } from "../src/protocol.ts";
 import { parsePreferences, parseTimer } from "../src/storage.ts";
 import {
@@ -20,7 +20,8 @@ interface StateRow {
 interface CompletionRow { id: string; completed_at: number; minutes: number }
 interface RequestRow { fingerprint: string }
 interface SessionMonthsRow { session: ExamSession; months: string }
-type ExamRow = Omit<Exam, "completed"> & { completed: 0 | 1 };
+type ExamRow = Omit<Exam, "completed" | "attempts"> & { completed: 0 | 1 };
+type ExamAttemptRow = ExamAttempt & { examId: string };
 
 export class StateConflict extends Error {
   constructor(public state: Snapshot, public code = "conflict") { super(code); }
@@ -38,7 +39,7 @@ export class StudyDatabase {
       this.db.exec("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
       this.db.transaction(() => {
         const version = this.db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version;
-        if (version > 17) throw new Error("This database needs a newer version of Dyntick.");
+        if (version > 18) throw new Error("This database needs a newer version of Dyntick.");
         // Version 2 had a 12-credit CHECK constraint that SQLite cannot widen in place.
         if (version === 2) this.db.exec("ALTER TABLE exams RENAME TO exams_v2;");
         this.db.exec(`
@@ -162,6 +163,20 @@ export class StudyDatabase {
             .run(DEFAULT_PREFERENCES.weekStart);
           this.db.exec("PRAGMA user_version = 17;");
         }
+        if (version < 18) {
+          this.db.exec(`
+            CREATE TABLE IF NOT EXISTS exam_attempts (
+              id TEXT NOT NULL,
+              exam_id TEXT NOT NULL REFERENCES exams(id) ON DELETE CASCADE,
+              attempt_date TEXT NOT NULL,
+              outcome TEXT NOT NULL CHECK (outcome IN ('passed', 'notPassed')),
+              grade TEXT,
+              PRIMARY KEY (exam_id, id)
+            );
+            CREATE INDEX IF NOT EXISTS exam_attempts_by_exam ON exam_attempts(exam_id, attempt_date);
+            PRAGMA user_version = 18;
+          `);
+        }
         this.db.query("INSERT OR IGNORE INTO study_state (id, instance_id, preferences, timer) VALUES (1, ?, ?, ?)")
           .run(crypto.randomUUID(), JSON.stringify(DEFAULT_PREFERENCES), JSON.stringify(createTimer(DEFAULT_PREFERENCES)));
       }).immediate();
@@ -224,9 +239,7 @@ export class StudyDatabase {
       initialized: row.initialized === 1, serverNow: timestamp,
       preferences: this.preferences(row), timer: JSON.parse(row.timer), activity: this.activity(),
       cycleBreaks: this.db.query<RecordedBreak, []>("SELECT start_at AS startAt, end_at AS endAt, mode FROM cycle_breaks ORDER BY completion_id").all(),
-      exams: this.db.query<ExamRow, []>(`SELECT id, name, academic_year AS academicYear, session, credits,
-        exam_date AS examDate, completed, grade FROM exams ORDER BY display_order`).all()
-        .map(({ completed, ...exam }) => ({ ...exam, completed: completed === 1 })),
+      exams: this.exams(),
       sessionMonths };
   }
 
@@ -263,15 +276,56 @@ export class StudyDatabase {
       .run(session, JSON.stringify(months));
   }
 
+  private exams(): Exam[] {
+    const attemptsByExam = new Map<string, ExamAttempt[]>();
+    for (const { examId, ...attempt } of this.db.query<ExamAttemptRow, []>(`
+      SELECT id, exam_id AS examId, attempt_date AS date, outcome, grade
+      FROM exam_attempts ORDER BY exam_id, attempt_date, rowid
+    `).all()) {
+      const attempts = attemptsByExam.get(examId) ?? [];
+      attempts.push(attempt);
+      attemptsByExam.set(examId, attempts);
+    }
+    return this.db.query<ExamRow, []>(`SELECT id, name, academic_year AS academicYear, session, credits,
+      exam_date AS examDate, completed, grade FROM exams ORDER BY display_order`).all()
+      .map(({ completed, ...exam }) => {
+        const attempts = attemptsByExam.get(exam.id);
+        return { ...exam, completed: completed === 1, ...(attempts ? { attempts } : {}) };
+      });
+  }
+
+  private saveExamAttempt(exam: Exam) {
+    const attempt = exam.attempts?.at(-1);
+    if (!attempt) return;
+    this.db.query(`INSERT INTO exam_attempts (id, exam_id, attempt_date, outcome, grade)
+      VALUES (?, ?, ?, ?, ?) ON CONFLICT(exam_id, id) DO UPDATE SET
+      attempt_date = excluded.attempt_date, outcome = excluded.outcome, grade = excluded.grade`)
+      .run(attempt.id, exam.id, attempt.date, attempt.outcome, attempt.grade);
+  }
+
   private changePlanning(action: PlanningAction): boolean {
     switch (action.type) {
       case "exam.create": {
-        const { id, name, academicYear, session, credits = 0, examDate = null, completed = false, grade = null } = action.exam;
-        return this.db.query(`INSERT INTO exams (id, name, academic_year, session, credits, exam_date, completed, grade, display_order)
+        const draft = { credits: 0, examDate: null, completed: false, grade: null, ...action.exam };
+        const exam = action.result ? recordExamResult(draft, action.result) : draft;
+        if (!exam) return false;
+        const { id, name, academicYear, session, credits, examDate, completed, grade } = exam;
+        const created = this.db.query(`INSERT INTO exams (id, name, academic_year, session, credits, exam_date, completed, grade, display_order)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(display_order), 0) + 1 FROM exams)) ON CONFLICT(id) DO NOTHING`)
           .run(id, name, academicYear, session, credits, examDate, Number(completed), grade).changes > 0;
+        if (created && action.result) this.saveExamAttempt(exam);
+        return created;
       }
       case "exam.update": {
+        if (action.result) {
+          const current = this.exams().find(({ id }) => id === action.id);
+          const exam = current && recordExamResult({ ...current, ...action.patch }, action.result);
+          if (!exam) return false;
+          this.db.query("UPDATE exams SET name = ?, session = ?, credits = ?, exam_date = ?, completed = ?, grade = ? WHERE id = ?")
+            .run(exam.name, exam.session, exam.credits, exam.examDate, Number(exam.completed), exam.grade, exam.id);
+          this.saveExamAttempt(exam);
+          return true;
+        }
         const { name, session, credits, examDate, completed, grade } = action.patch;
         return this.db.query(`UPDATE exams SET name = COALESCE(?, name), session = CASE WHEN ? THEN ? ELSE session END,
           credits = COALESCE(?, credits), exam_date = CASE WHEN ? THEN ? ELSE exam_date END,
@@ -281,14 +335,15 @@ export class StudyDatabase {
             grade === undefined ? 0 : 1, grade ?? null, action.id).changes > 0;
       }
       case "exam.reorder": {
-        const rows = this.db.query<Pick<ExamRow, "id" | "academicYear" | "session" | "completed"> & { position: number }, []>(
-          "SELECT id, academic_year AS academicYear, session, completed, display_order AS position FROM exams ORDER BY display_order",
-        ).all().map((row) => ({ ...row, completed: row.completed === 1 }));
+        const rows = this.exams();
         const reordered = reorderExams(rows, action.id, action.beforeId);
         if (reordered === rows) return false;
+        const positions = this.db.query<{ position: number }, []>(
+          "SELECT display_order AS position FROM exams ORDER BY display_order",
+        ).all();
         const update = this.db.query("UPDATE exams SET display_order = ? WHERE id = ?");
         reordered.forEach((row, index) => {
-          if (row !== rows[index]) update.run(rows[index].position, row.id);
+          if (row !== rows[index]) update.run(positions[index].position, row.id);
         });
         return true;
       }

@@ -607,6 +607,42 @@ test("exam completion persists through restart and can be undone without changin
   equal(added.exams[1].completed, true);
 });
 
+test("recorded results survive reopening and request replay without duplicating an exam", async () => {
+  const f = fixture();
+  const exam = { id: "statistics", name: "Statistics", academicYear: 2026, session: "winter", credits: 9, examDate: "2027-01-15" };
+  await f.apply({ type: "exam.create", exam });
+  const attempt = { id: "statistics-first", date: exam.examDate, grade: "17/30" };
+  const result = { type: "exam.update", id: exam.id, patch: { credits: 8 }, result: attempt };
+  const revision = (await f.state()).revision;
+  equal((await f.action({ ...result, result: { ...attempt, date: "invalid" } })).status, 400);
+  equal((await f.action(result, revision, "first-result")).status, 200);
+  f.reopen();
+  const afterFailure = await f.state();
+  const failed = { ...attempt, outcome: "notPassed" };
+  deepEqual(afterFailure.exams, [{ ...exam, credits: 8, examDate: null, session: null, grade: null, completed: false, attempts: [failed] }]);
+  const replay = await f.action(result, revision, "first-result");
+  equal(replay.status, 200);
+  equal((await replay.json() as Snapshot).revision, afterFailure.revision);
+  equal((await f.action(result)).status, 409);
+
+  await f.apply({ type: "exam.update", id: exam.id, patch: { examDate: "2027-02-10", session: "winter" } });
+  const passed = { id: "statistics-second", date: "2027-02-10", grade: "18/30" };
+  await f.apply({ ...result, patch: {}, result: passed });
+  f.reopen();
+  deepEqual((await f.state()).exams, [{
+    ...exam, credits: 8, examDate: passed.date, grade: passed.grade, completed: true, attempts: [failed, { ...passed, outcome: "passed" }],
+  }]);
+  await f.apply({ type: "exam.delete", id: exam.id });
+  deepEqual((await f.apply({ type: "exam.create", exam })).exams, [{ ...exam, grade: null, completed: false }]);
+  const withoutGrade = await f.apply({
+    type: "exam.create", exam: { ...exam, id: "no-grade", examDate: null }, result: { id: "no-grade-result", date: exam.examDate, grade: null },
+  });
+  deepEqual(withoutGrade.exams[1], {
+    ...exam, id: "no-grade", examDate: null, grade: null, completed: true,
+    attempts: [{ id: "no-grade-result", date: exam.examDate, grade: null, outcome: "passed" }],
+  });
+});
+
 test("completed exam grades migrate, persist, and can be edited or cleared", async () => {
   const f = fixture();
   const exam = { id: "graded-exam", name: "Calculus", academicYear: 2026, session: "winter", completed: true };

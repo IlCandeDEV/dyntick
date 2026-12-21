@@ -9,14 +9,16 @@ import { Icon, type IconName } from "./Icons.tsx";
 import { SelectMenu } from "./SelectMenu.tsx";
 import type { Messages } from "./i18n.ts";
 import {
-  acceptsExamGradeInput, examGradeFromPosition, examGradeRange, examSessionForDate, EXAM_SESSIONS, formatAcademicYear, formatExamDate, isExamSession,
-  isPointGradeSystem, MAX_EXAM_CREDITS, MAX_EXAM_GRADE_LENGTH, MAX_EXAM_NAME_LENGTH, NO_GRADE_POSITION, parseExamDate, parseExamGrade,
-  type CreditSystem, type DateFormat, type Exam, type ExamAction, type ExamPatch, type ExamSession, type GradeSystem, type SessionMonths,
+  acceptsExamGradeInput, examGradeFromPosition, examGradeRange, examHistory, examSessionForDate, EXAM_SESSIONS, formatAcademicYear, formatExamDate, isExamSession,
+  examResultOutcome, isPointGradeSystem, MAX_EXAM_CREDITS, MAX_EXAM_GRADE_LENGTH, MAX_EXAM_NAME_LENGTH, NO_GRADE_POSITION,
+  parseExamDate, parseExamGrade, recordExamResult,
+  type CreditSystem, type DateFormat, type Exam, type ExamAction, type ExamAttempt, type ExamPatch, type ExamSession, type GradeSystem, type SessionMonths,
 } from "./planning.ts";
+import { newClientId } from "./protocol.ts";
 import { useSwitchFeedback } from "./useSwitchFeedback.ts";
 import type { WeekStart } from "./week.ts";
 
-export type ExamEditorDraft = { exam: Exam; creating: boolean };
+export type ExamEditorDraft = { exam: Exam; creating: boolean; focusDate?: boolean };
 export type ExamEditorOptions = {
   creditSystem: CreditSystem;
   gradeSystem: GradeSystem;
@@ -28,7 +30,7 @@ export type ExamEditorOptions = {
   disabled: boolean;
   saving: boolean;
   status: string;
-  onChange: (action: ExamAction) => void;
+  onChange: (action: ExamAction) => void | Promise<boolean>;
 };
 
 export const SESSION_ICONS: Record<ExamSession, IconName> = { winter: "snow", summer: "waves", resit: "lifebuoy" };
@@ -39,7 +41,7 @@ export function ExamEditor({ editor, exams, currentExam, creditSystem, gradeSyst
   currentExam: Exam | undefined;
   onDismiss: () => void;
 }) {
-  const { exam, creating } = editor;
+  const { exam, creating, focusDate } = editor;
   const copy = messages.planning;
   const creditLabel = creditSystem === "US" ? copy.creditSystemNames.US : `${copy.examCredits} (${copy.creditSystemNames[creditSystem]})`;
   const dialog = useRef<HTMLDialogElement>(null);
@@ -50,7 +52,7 @@ export function ExamEditor({ editor, exams, currentExam, creditSystem, gradeSyst
   const completionFeedback = useSwitchFeedback();
   const [name, setName] = useState(exam.name);
   const [sessionChoice, setSessionChoice] = useState({ session: exam.session, date: exam.examDate });
-  const [completed, setCompleted] = useState(exam.completed ?? false);
+  const [taken, setTaken] = useState(exam.completed);
   const [gradeInput, setGradeInput] = useState(exam.grade ?? "");
   const [editingGrade, setEditingGrade] = useState(false);
   const [creditInput, setCreditInput] = useState(String(exam.credits));
@@ -60,7 +62,7 @@ export function ExamEditor({ editor, exams, currentExam, creditSystem, gradeSyst
   const [dateInput, setDateInput] = useState(() => exam.examDate ? formatExamDate(exam.examDate, inputFormat) : "");
   const [calendarOpen, setCalendarOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
-  const [submitted, setSubmitted] = useState<ExamPatch | null>(null);
+  const [submitted, setSubmitted] = useState<{ patch: ExamPatch; attempt?: ExamAttempt } | null>(null);
   const trimmedName = name.trim();
   const nameEdited = creating || trimmedName !== exam.name;
   // Older titles can still be kept when only the session changes.
@@ -79,28 +81,41 @@ export function ExamEditor({ editor, exams, currentExam, creditSystem, gradeSyst
   const withHonours = inputGradeSystem === "outOf30" && enteredGrade === "30L";
   const pointScale = isPointGradeSystem(inputGradeSystem);
   const shownGrade = withHonours ? "30/30" : pointScale && !editingGrade ? enteredGrade ?? gradeInput : gradeInput;
-  const hasHonoursControl = completed && inputGradeSystem === "outOf30";
+  const hasHonoursControl = taken && inputGradeSystem === "outOf30";
   const canAwardHonours = hasHonoursControl && (withHonours || enteredGrade === "30/30");
   const honoursLetters = Array.from(copy.examGradeHonours);
-  const grade = completed && gradeInput.trim() !== (originalGrade ?? "") ? enteredGrade : originalGrade;
+  const grade = taken && gradeInput.trim() !== (originalGrade ?? "") ? enteredGrade : originalGrade;
   const invalidGrade = grade === undefined;
+  const latestExam = currentExam ?? exam;
+  const lastAttempt = latestExam.attempts?.at(-1);
+  const retake = !latestExam.completed && lastAttempt?.outcome === "notPassed";
+  const correcting = latestExam.completed && lastAttempt?.outcome === "passed";
+  const needsResult = taken && (!exam.completed || grade !== originalGrade ||
+    (correcting && examDate !== null && examDate !== exam.examDate));
+  const attemptDate = examDate && examDate <= today ? examDate : (correcting ? lastAttempt?.date : undefined) ?? today;
+  const previousDate = latestExam.attempts?.at(correcting ? -2 : -1)?.date;
+  const invalidAttemptDate = previousDate !== undefined && (
+    needsResult ? attemptDate < previousDate : retake && examDate !== null && examDate < previousDate
+  );
+  const goingToRetake = needsResult && grade !== undefined && examResultOutcome(grade) === "notPassed";
   const datePattern = messages.datePatterns[inputFormat];
   const dismiss = useCallback(() => closeDialog(dialog.current, onDismiss), [onDismiss]);
-  const savedEdit = submitted && currentExam &&
-    (submitted.name === undefined || submitted.name === currentExam.name) &&
-    (submitted.session === undefined || submitted.session === currentExam.session) &&
-    (submitted.credits === undefined || submitted.credits === currentExam.credits) &&
-    (submitted.examDate === undefined || submitted.examDate === currentExam.examDate) &&
-    (submitted.completed === undefined || submitted.completed === currentExam.completed) &&
-    (submitted.grade === undefined || submitted.grade === (currentExam.grade ?? null));
+  const savedEdit = submitted && currentExam && Object.entries(submitted.patch).every(
+    ([field, value]) => currentExam[field as keyof ExamPatch] === value,
+  ) && (!submitted.attempt || (
+    lastAttempt?.id === submitted.attempt.id && lastAttempt.date === submitted.attempt.date &&
+    lastAttempt.grade === submitted.attempt.grade && lastAttempt.outcome === submitted.attempt.outcome
+  ));
   const shouldDismiss = creating === Boolean(currentExam) || Boolean(savedEdit);
   const disabled = unavailable || shouldDismiss;
+  const attempts = examHistory(latestExam);
 
   useLayoutEffect(() => {
     const element = dialog.current;
     openDialog(element);
+    if (focusDate) dateField.current?.focus();
     return () => element?.close();
-  }, []);
+  }, [focusDate]);
 
   useLayoutEffect(() => {
     if (confirming) confirmQuestion.current?.focus();
@@ -119,9 +134,10 @@ export function ExamEditor({ editor, exams, currentExam, creditSystem, gradeSyst
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (disabled || invalidName || invalidCredits || invalidDate || grade === undefined || confirming) return;
+    if (disabled || invalidName || invalidCredits || invalidDate || invalidAttemptDate || grade === undefined || confirming) return;
+    const result = needsResult ? { id: newClientId(), date: attemptDate, grade } : undefined;
     if (creating) {
-      onChange({ type: "exam.create", exam: { ...exam, name: trimmedName, session, credits, examDate, completed, grade: completed ? grade : null } });
+      onChange({ type: "exam.create", exam: { id: exam.id, academicYear: exam.academicYear, name: trimmedName, session, credits, examDate }, result });
       return;
     }
     // Only send the fields edited here, preserving other changes received while the dialog was open.
@@ -130,11 +146,19 @@ export function ExamEditor({ editor, exams, currentExam, creditSystem, gradeSyst
     if ((matchedSession || session !== exam.session) && session !== currentExam?.session) patch.session = session;
     if (credits !== exam.credits && credits !== currentExam?.credits) patch.credits = credits;
     if (examDate !== (exam.examDate ?? null) && examDate !== currentExam?.examDate) patch.examDate = examDate;
-    if (completed !== (exam.completed ?? false) && completed !== currentExam?.completed) patch.completed = completed;
-    if (completed && grade !== originalGrade && grade !== (currentExam?.grade ?? null)) patch.grade = grade;
-    if (Object.keys(patch).length === 0) { dismiss(); return; }
-    setSubmitted(patch);
-    onChange({ type: "exam.update", id: exam.id, patch });
+    if (!taken && exam.completed && currentExam?.completed) patch.completed = false;
+    if (!result && Object.keys(patch).length === 0) { dismiss(); return; }
+    if (result) {
+      const saved = recordExamResult({ ...latestExam, ...patch }, result);
+      if (!saved) return;
+      setSubmitted({
+        patch: { ...patch, session: saved.session, examDate: saved.examDate, completed: saved.completed, grade: saved.grade },
+        attempt: saved.attempts?.at(-1),
+      });
+    } else {
+      setSubmitted({ patch });
+    }
+    onChange({ type: "exam.update", id: exam.id, patch, result });
   };
 
   const cancelRemove = () => {
@@ -163,7 +187,7 @@ export function ExamEditor({ editor, exams, currentExam, creditSystem, gradeSyst
           <label className="field">
             <span>{copy.examName}</span>
             <input type="text" name="examName" value={name} maxLength={MAX_EXAM_NAME_LENGTH} required
-              autoFocus onChange={(event) => setName(event.currentTarget.value)} />
+              autoFocus={!focusDate} onChange={(event) => setName(event.currentTarget.value)} />
           </label>
           <div className="exam-editor-details">
             <SelectMenu label={copy.session} icon={session ? SESSION_ICONS[session] : "calendar-pending"}
@@ -191,12 +215,12 @@ export function ExamEditor({ editor, exams, currentExam, creditSystem, gradeSyst
           {invalidCredits && <p id="exam-credit-range" className="field-hint">{copy.examCreditRange(MAX_EXAM_CREDITS)}</p>}
           <div className="exam-editor-date">
             <label className="field">
-              <span>{copy.examDate}</span>
+              <span>{retake ? messages.examAttempts.nextSitting : copy.examDate}</span>
               <input ref={dateField} type="text" name="examDate" placeholder={datePattern} autoComplete="off" spellCheck={false}
                 value={dateInput} onChange={(event) => setDateInput(event.currentTarget.value)}
                 onBlur={() => { if (examDate) setDateInput(formatExamDate(examDate, inputFormat)); }}
-                aria-invalid={invalidDate || undefined}
-                aria-describedby={invalidDate ? "exam-date-hint" : sharedDate ? "exam-date-warning" : undefined} />
+                aria-invalid={invalidDate || invalidAttemptDate || undefined}
+                aria-describedby={invalidDate || invalidAttemptDate ? "exam-date-hint" : sharedDate ? "exam-date-warning" : undefined} />
             </label>
             <Button label={copy.openExamCalendar} type="button" variant="secondary" size="lg" isIconOnly aria-haspopup="dialog"
               icon={<Icon name="calendar" width="18" height="18" />}
@@ -210,18 +234,30 @@ export function ExamEditor({ editor, exams, currentExam, creditSystem, gradeSyst
                 dateField.current?.focus();
               }} />
           </div>
-          {invalidDate && <p id="exam-date-hint" className="field-hint">{copy.invalidExamDate(datePattern)}</p>}
+          {(invalidDate || invalidAttemptDate) && <p id="exam-date-hint" className="field-hint">
+            {invalidDate ? copy.invalidExamDate(datePattern) : messages.examAttempts.dateOrder}
+          </p>}
           <p id="exam-date-warning" className={sharedDate ? "exam-date-warning" : "sr-only"} role="status">
             {sharedDate && messages.examRoadmap.sharedDate}
           </p>
           <div ref={completionFeedback.ref} className="exam-editor-completion">
-            <Switch label={copy.markExamCompleted} value={completed} onChange={(value) => {
+            <Switch label={copy.examTaken} value={taken} onChange={(value) => {
               completionFeedback.cancel();
-              setCompleted(value);
+              setTaken(value);
             }}
               labelPosition="start" labelSpacing="spread" width="100%" />
           </div>
-          <div className="field exam-editor-grade" {...completionFeedback.lockedControlProps(!completed && !disabled)}>
+          {!creating && attempts.length > 0 && <section className="exam-editor-attempts" aria-labelledby="exam-attempt-history">
+            <h3 id="exam-attempt-history">{messages.examAttempts.history}</h3>
+            <ol>
+              {attempts.map((attempt) => <li key={attempt.id}>
+                <time dateTime={attempt.date}>{formatExamDate(attempt.date, inputFormat)}</time>
+                <span data-outcome={attempt.outcome}>{messages.examAttempts[attempt.outcome]}</span>
+                {attempt.grade && <span>{attempt.grade}</span>}
+              </li>)}
+            </ol>
+          </section>}
+          <div className="field exam-editor-grade" {...completionFeedback.lockedControlProps(!taken && !disabled)}>
             <div className="exam-editor-grade-heading">
               <label htmlFor="exam-editor-grade-input">{copy.examGrade}</label>
               {hasHonoursControl && <div className="exam-editor-honours" data-available={canAwardHonours} inert={!canAwardHonours}
@@ -243,7 +279,7 @@ export function ExamEditor({ editor, exams, currentExam, creditSystem, gradeSyst
               <input id="exam-editor-grade-input" type="text" name="examGrade" maxLength={MAX_EXAM_GRADE_LENGTH}
                 placeholder={copy.examGradeExamples[inputGradeSystem]}
                 inputMode={pointScale ? "numeric" : inputGradeSystem === "percentage" ? "decimal" : undefined}
-                autoComplete="off" spellCheck={false} value={shownGrade} disabled={!completed}
+                autoComplete="off" spellCheck={false} value={shownGrade} disabled={!taken}
                 aria-invalid={invalidGrade || undefined} aria-describedby={invalidGrade ? "exam-grade-hint" : undefined}
                 onFocus={() => setEditingGrade(true)} onBlur={() => setEditingGrade(false)}
                 onChange={(event) => {
@@ -253,7 +289,7 @@ export function ExamEditor({ editor, exams, currentExam, creditSystem, gradeSyst
                   if (deleting || acceptsExamGradeInput(next, inputGradeSystem)) setGradeInput(next);
                 }} />
               {gradeRange && <RangeSlider label={copy.examGrade} min={NO_GRADE_POSITION} max={gradeRange.max}
-                value={gradeRange.position} disabled={!completed} dense={gradeRange.system === "percentage"}
+                value={gradeRange.position} disabled={!taken} dense={gradeRange.system === "percentage"}
                 displayText={enteredGrade ?? copy.noExamGrade}
                 valueText={withHonours ? `30 ${copy.examGradeHonours}` : enteredGrade ?? copy.noExamGrade}
                 format={(position) => parseExamGrade(examGradeFromPosition(gradeRange.system, position), gradeRange.system) ?? copy.noExamGrade}
@@ -261,6 +297,7 @@ export function ExamEditor({ editor, exams, currentExam, creditSystem, gradeSyst
             </div>
           </div>
           {invalidGrade && <p id="exam-grade-hint" className="field-hint">{copy.examGradeErrors[inputGradeSystem]}</p>}
+          {goingToRetake && !invalidAttemptDate && <p className="exam-retake-note" role="status">{messages.examAttempts.movesToRetake}</p>}
         </fieldset>
         {confirming && <div className="exam-remove-confirmation">
           <p ref={confirmQuestion} tabIndex={-1}>{copy.confirmRemove}</p>
@@ -277,7 +314,7 @@ export function ExamEditor({ editor, exams, currentExam, creditSystem, gradeSyst
               onHold={removeExam} onKeyboardActivate={() => setConfirming(true)} />}
             <Button label={copy.cancel} type="button" variant="ghost" onClick={dismiss} />
             <Button label={creating ? copy.addExam : copy.saveExam} type="submit" variant="primary" className="save-button"
-              isDisabled={disabled || invalidName || invalidCredits || invalidDate || invalidGrade} />
+              isDisabled={disabled || invalidName || invalidCredits || invalidDate || invalidAttemptDate || invalidGrade} />
           </>}
         </footer>
       </form>

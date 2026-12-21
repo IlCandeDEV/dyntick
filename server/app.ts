@@ -1,7 +1,7 @@
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { extname, relative, resolve } from "node:path";
 import { parseActivity } from "../src/activity.ts";
-import { EXAM_MONTHS, EXAM_SESSIONS, isCreditSystem, isDateFormat, isExamDate, isExamMonth, isExamSession, isGradeSystem, isPlanningYear, MAX_EXAM_CREDITS, MAX_EXAM_GRADE_LENGTH, MAX_EXAM_NAME_LENGTH, type ExamSession } from "../src/planning.ts";
+import { EXAM_MONTHS, EXAM_SESSIONS, isCreditSystem, isDateFormat, isExamDate, isExamMonth, isExamSession, isGradeSystem, isPlanningYear, MAX_EXAM_CREDITS, MAX_EXAM_GRADE_LENGTH, MAX_EXAM_NAME_LENGTH, type ExamResult, type ExamSession } from "../src/planning.ts";
 import { SYNC_REVISION_HEADER, SYNC_TIME_HEADER, type Action } from "../src/protocol.ts";
 import { isActivityYear, isHourFormat, isLanguage, isTimerDurations, isTimerMinutes, MAX_CYCLE_SESSIONS, MODES, parseDisplayName, type Preferences } from "../src/timer.ts";
 import { isWeekStart } from "../src/week.ts";
@@ -71,6 +71,13 @@ function examGrade(value: unknown): string | null {
   return grade || null;
 }
 
+function examResult(value: unknown): ExamResult {
+  if (!object(value) || !isExamDate(value.date)) throw new HttpError(400, "invalid_action");
+  only(value, ["id", "date", "grade"]);
+  id(value.id);
+  return { id: value.id, date: value.date, grade: examGrade(value.grade) };
+}
+
 function examMonths(value: unknown) {
   if (!Array.isArray(value) || value.length === 0 || value.length > EXAM_MONTHS.length ||
       !value.every(isExamMonth) || new Set(value).size !== value.length) {
@@ -91,7 +98,8 @@ function actionFrom(value: unknown): Action {
     return { type: "mode", mode: value.mode as typeof MODES[number] };
   }
   if (value.type === "exam.create" && object(value.exam)) {
-    only(value, ["type", "exam"]);
+    only(value, ["type", "exam", "result"]);
+    if ("result" in value && ("completed" in value.exam || "grade" in value.exam)) throw new HttpError(400, "invalid_action");
     only(value.exam, ["id", "name", "academicYear", "session", "credits", "examDate", "completed", "grade"]);
     const { id: examId, name, academicYear, session } = value.exam;
     id(examId);
@@ -101,13 +109,14 @@ function actionFrom(value: unknown): Action {
       ...("examDate" in value.exam ? { examDate: examDate(value.exam.examDate) } : {}),
       ...("completed" in value.exam ? { completed: examCompleted(value.exam.completed) } : {}),
       ...("grade" in value.exam ? { grade: examGrade(value.exam.grade) } : {}),
-    } };
+    }, ...("result" in value ? { result: examResult(value.result) } : {}) };
   }
   if (value.type === "exam.update" && object(value.patch)) {
-    only(value, ["type", "id", "patch"]);
+    only(value, ["type", "id", "patch", "result"]);
+    if ("result" in value && ("completed" in value.patch || "grade" in value.patch)) throw new HttpError(400, "invalid_action");
     only(value.patch, ["name", "session", "credits", "examDate", "completed", "grade"]);
     id(value.id);
-    if (Object.keys(value.patch).length === 0) throw new HttpError(400, "invalid_action");
+    if (Object.keys(value.patch).length === 0 && !("result" in value)) throw new HttpError(400, "invalid_action");
     return { type: value.type, id: value.id, patch: {
       ...("name" in value.patch ? { name: examName(value.patch.name) } : {}),
       ...("session" in value.patch ? { session: examSession(value.patch.session) } : {}),
@@ -115,7 +124,7 @@ function actionFrom(value: unknown): Action {
       ...("examDate" in value.patch ? { examDate: examDate(value.patch.examDate) } : {}),
       ...("completed" in value.patch ? { completed: examCompleted(value.patch.completed) } : {}),
       ...("grade" in value.patch ? { grade: examGrade(value.patch.grade) } : {}),
-    } };
+    }, ...("result" in value ? { result: examResult(value.result) } : {}) };
   }
   if (value.type === "exam.reorder") {
     only(value, ["type", "id", "beforeId"]);

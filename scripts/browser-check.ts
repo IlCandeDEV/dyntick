@@ -3,7 +3,8 @@ import { deepEqual, equal, match, notDeepEqual, ok } from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { chromium, type BrowserContext, type Locator, type Page } from "playwright";
 import { localDayKey } from "../src/activity.ts";
-import { adjacentExamMonth, DEFAULT_SESSION_MONTHS, examDestination, MAX_EXAM_NAME_LENGTH, type ExamZone } from "../src/planning.ts";
+import { messagesFor } from "../src/i18n.ts";
+import { adjacentExamMonth, DEFAULT_SESSION_MONTHS, examDestination, formatExamDate, MAX_EXAM_NAME_LENGTH, type Exam, type ExamZone } from "../src/planning.ts";
 import { snapshotVersion, SYNC_REVISION_HEADER, SYNC_TIME_HEADER, type Snapshot } from "../src/protocol.ts";
 import { sampleActivityHistory } from "../src/sampleActivity.ts";
 import { ONBOARDING_SEEN_KEY } from "../src/storage.ts";
@@ -192,8 +193,8 @@ async function verifySlowExamDrops(page: Page) {
   await page.setViewportSize({ ...viewport, height: 1340 });
   // This circuit visits each ordered pair of zones once.
   const circuit: readonly ExamZone[] = [
-    "summer", "winter", "summer", "resit", "winter", "resit", "summer", "unscheduled", "winter", "unscheduled", "summer",
-    "completed", "winter", "completed", "resit", "unscheduled", "resit", "completed", "unscheduled", "completed", "summer",
+    "summer", "winter", "summer", "resit", "unscheduled", "resit", "winter", "resit", "summer",
+    "unscheduled", "winter", "unscheduled", "summer",
   ];
   let wiggle: Awaited<ReturnType<typeof sampleExamWiggle>> | undefined;
   try {
@@ -215,7 +216,7 @@ async function verifySlowExamDrops(page: Page) {
     await action({ type: "exam.delete", id: examId });
   }
   await ready(page);
-  console.log("All 20 directed exam moves landed at their natural size and stayed in place across a save delayed by at least 750ms.");
+  console.log("All 12 directed planning moves landed at their natural size and stayed in place across a save delayed by at least 750ms.");
   ok(wiggle?.animationName === "exam-drag-wiggle" && wiggle.animationDuration === "0.26s" &&
     wiggle.first > 0 && wiggle.second < 0, `The elevated card wiggles in both directions on a 260ms cycle: ${JSON.stringify(wiggle)}`);
   console.log("Chromium rendered both directions of the 260ms exam wiggle.");
@@ -249,6 +250,80 @@ async function verifyExamReorder(page: Page) {
   } finally {
     await page.mouse.up();
     for (const id of ids) await action({ type: "exam.delete", id });
+  }
+  await ready(page);
+}
+
+async function verifyExamDateOrder(page: Page) {
+  const yearLabel = await page.getByRole("combobox", { name: "Academic year", exact: true }).textContent();
+  const academicYear = Number(yearLabel?.split("–")[0]);
+  const { serverNow, preferences: { language, dateFormat } } = await snapshot();
+  const dateAfter = (days: number) => {
+    const date = new Date(serverNow);
+    date.setDate(date.getDate() + days);
+    return localDayKey(date);
+  };
+  const ids = ["date-undated", "date-far", "date-near", "date-moving"];
+  const [undated, far, near, moving] = ids;
+  const retakes = ["date-retake-later", "date-retake-sooner"];
+  const completed = ["date-completed-older", "date-completed-recent"];
+  const winter = page.locator('[data-exam-zone="winter"]');
+  const order = (zone = winter, examIds = ids) => zone.locator(".exam-tiles > li").evaluateAll((cards, selectedIds) =>
+    cards.map((card) => card.getAttribute("data-exam-id") ?? "").filter((id) => selectedIds.includes(id)), examIds);
+  const viewport = page.viewportSize()!;
+  const created: string[] = [];
+  try {
+    for (const [id, examDate, session] of [
+      [undated, null, "winter"], [far, dateAfter(14), "winter"], [near, dateAfter(6), "winter"], [moving, dateAfter(3), "summer"],
+    ] as const) {
+      await action({ type: "exam.create", exam: { id, name: id, academicYear, examDate, session } });
+      created.push(id);
+    }
+    await ready(page);
+    deepEqual(await order(), [near, far, undated]);
+    await page.setViewportSize({ ...viewport, height: 1340 });
+    await startExamDrag(page, page.locator(`#exam-card-${moving}`), winter.locator(`#exam-card-${undated}`));
+    await verifySlowExamDrop(page, moving, "summer", "winter");
+    deepEqual(await order(), [moving, near, far, undated], "The drop lands at the date position, independent of the pointer target");
+
+    await Promise.all([
+      page.waitForFunction((id) => document.getElementById(`exam-card-${id}`)?.parentElement?.getAnimations().some(({ effect }) =>
+        (effect as KeyframeEffect | null)?.getKeyframes().some(({ transform }) => String(transform).startsWith("translate("))),
+      moving, { timeout: 5000 }),
+      action({ type: "exam.update", id: far, patch: { examDate: dateAfter(1) } }),
+    ]);
+    deepEqual(await order(), [far, moving, near, undated], "Rescheduling slides the exams into date order");
+
+    for (const [index, id] of retakes.entries()) {
+      await action({
+        type: "exam.create", exam: { id, name: id, academicYear, session: null },
+        result: { id: `${id}-result`, date: dateAfter(-3), grade: "17/30" },
+      });
+      created.push(id);
+      await action({ type: "exam.update", id, patch: { session: "resit", examDate: dateAfter(index === 0 ? 11 : 4) } });
+    }
+    for (const [index, id] of completed.entries()) {
+      await action({ type: "exam.create", exam: {
+        id, name: id, academicYear, session: null, completed: true, examDate: dateAfter(index === 0 ? -12 : -2),
+      } });
+      created.push(id);
+    }
+    for (const [locale, format] of [["en", "mdy"], ["it", "dmy"], ["de", "ymd"], ["es", "dmy"]] as const) {
+      await action({ type: "preferences", patch: { language: locale, dateFormat: format } });
+      await waitForLanguage(page, locale);
+      const copy = messagesFor(locale);
+      const retakeZone = page.getByRole("region", { name: copy.examAttempts.toRetake, exact: true });
+      const completedZone = page.getByRole("region", { name: copy.planning.completed, exact: true });
+      deepEqual(await order(), [far, moving, near, undated], `Scheduled order in ${locale}`);
+      deepEqual(await order(retakeZone, retakes), [...retakes].reverse(), `Retake order in ${locale}`);
+      deepEqual(await order(completedZone, completed), [...completed].reverse(), `Completed order in ${locale}`);
+      await winter.locator(`#exam-card-${far}`).getByText(formatExamDate(dateAfter(1), format), { exact: true }).waitFor();
+    }
+  } finally {
+    await page.mouse.up();
+    await page.setViewportSize(viewport);
+    await action({ type: "preferences", patch: { language, dateFormat } });
+    for (const id of created) await action({ type: "exam.delete", id });
   }
   await ready(page);
 }
@@ -487,7 +562,7 @@ async function verifyMobileStudyPages(page: Page) {
           const target = date.closest("button") ?? date;
           const { left, right, width, height } = target.getBoundingClientRect();
           return left >= 0 && right <= document.documentElement.clientWidth && width >= 24 && height >= 44;
-        })), `The exam roadmap dates fit at ${width}px`);
+        })), `The exam calendar dates fit at ${width}px`);
       }
       if (pageName === "pomodoro") {
         const timer = panel.locator(".timer-panel");
@@ -665,6 +740,56 @@ async function verifySingleBundleTabs() {
       await showStudyPage(page, tab);
     }
     equal(scripts.length, 1, `Opening each tab uses the initial bundle (requested ${scripts.join(", ")})`);
+  } finally {
+    await context.close();
+  }
+}
+
+async function captureAcademicTimeline({ serverNow, instanceId }: Pick<Snapshot, "serverNow" | "instanceId">) {
+  const dateAt = (days: number) => {
+    const date = new Date(serverNow);
+    date.setDate(date.getDate() + days);
+    return localDayKey(date);
+  };
+  const academicYear = Number(dateAt(0).slice(0, 4));
+  const exams: Exam[] = [
+    { id: "history", name: "History", academicYear, session: null, credits: 6, examDate: dateAt(-9), completed: true, grade: "25/30" },
+    { id: "physics", name: "Physics", academicYear, session: null, credits: 9, examDate: dateAt(-2), completed: true, grade: "28/30" },
+  ];
+  for (const [id, name, failedOn, nextSitting, grade] of [
+    ["statistics", "Statistics", -7, 3, "17/30"],
+    ["computer-science", "Computer Science", -6, 4, "16/30"],
+    ["machine-learning", "Machine Learning", -5, 6, "15/30"],
+  ] as const) {
+    exams.push({ id, name, academicYear, session: null, credits: 6, examDate: dateAt(nextSitting),
+      completed: false, grade: null, attempts: [{ id: `${id}-first`, date: dateAt(failedOn), outcome: "notPassed", grade }] });
+  }
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1024 }, colorScheme: "dark", reducedMotion: "reduce" });
+  observe(context);
+  try {
+    await context.addInitScript(({ origin, onboardingKey, instanceId, exams }) => {
+      if (location.origin !== origin) return;
+      localStorage.setItem(onboardingKey, "seen");
+      // Leave the fresh SQLite volume untouched for the legacy migration test below.
+      localStorage.setItem(`dyntick.migrated.v2.${instanceId}`, "done");
+      sessionStorage.setItem("dyntick.sample-exams.v1", JSON.stringify({ preset: "few", count: exams.length, gradeSystem: "outOf30", exams }));
+    }, { origin: new URL(base).origin, onboardingKey: ONBOARDING_SEEN_KEY, instanceId, exams });
+    const page = await context.newPage();
+    await page.goto(`${base}/#dashboard`);
+    await ready(page);
+    await waitForEntrance(page.locator("#panel-dashboard"));
+    const timeline = page.getByRole("region", { name: "Academic timeline", exact: true });
+    equal(await timeline.locator(".exam-history-next-line").count(), 3, "The preview shows three open retake branches");
+    const viewport = timeline.locator(".exam-history-viewport");
+    await viewport.evaluate((element) => { element.scrollLeft = 0; });
+    await timeline.screenshot({ path: `${output}/academic-timeline-open-branches-desktop.png`, animations: "disabled" });
+
+    await page.setViewportSize({ width: 430, height: 932 });
+    await viewport.evaluate((element) => {
+      const marker = element.querySelector("[data-phase='fork'] .exam-history-marker")!.getBoundingClientRect();
+      element.scrollLeft += marker.left - element.getBoundingClientRect().left - 8;
+    });
+    await timeline.screenshot({ path: `${output}/academic-timeline-open-branches-phone.png`, animations: "disabled" });
   } finally {
     await context.close();
   }
@@ -943,6 +1068,7 @@ try {
   equal(initial.preferences.language, "en", "The initial language must never be inferred from a browser locale");
   equal(initial.preferences.creditSystem, "CFU");
   equal(initial.preferences.gradeSystem, "outOf30");
+  await captureAcademicTimeline(initial);
 
   // Test data belongs only to this isolated CI installation. Seed the old storage format
   // to exercise the actual 1.x -> 2.0 migration, including completion during an absence.
@@ -1141,7 +1267,7 @@ try {
     return overview && trend && roadmap && roadmap.getBoundingClientRect().top > overview.getBoundingClientRect().bottom &&
       trend.getBoundingClientRect().top > roadmap.getBoundingClientRect().bottom &&
       overview.querySelectorAll(".dashboard-metrics > div").length === 4;
-  }), "The overview is followed by the exam roadmap and then the grade trend");
+  }), "The overview is followed by the exam calendar and then the grade trend");
   const overviewViewport = page.viewportSize()!;
   await page.setViewportSize({ ...overviewViewport, width: 800 });
   try {
@@ -1169,12 +1295,13 @@ try {
       Math.abs(text.y + text.height / 2 - chart.y - chart.height / 2) < 1 &&
       getComputedStyle(label).backgroundColor !== getComputedStyle(frame).backgroundColor;
   }), "The empty message is centered and has a distinct background");
-  await page.getByRole("region", { name: "Exam roadmap", exact: true })
+  await page.getByRole("region", { name: "Exam calendar", exact: true })
     .getByText("No exams with dates this month.", { exact: true }).waitFor();
   await action({ type: "preferences", patch: { gradeSystem: "free" } });
   await ready(page);
   await verifySlowExamDrops(page);
   await verifyExamReorder(page);
+  await verifyExamDateOrder(page);
   const liveActivity = (await snapshot()).activity;
   await showStudyPage(page, "activity");
   const activityOverview = page.getByRole("region", { name: "Study activity", exact: true }).locator(".activity-overview strong");
@@ -1311,7 +1438,79 @@ try {
   await page.getByText("Sample exams active", { exact: true }).waitFor();
   equal(await page.getByTestId("dashboard-completed").textContent(), "4");
   equal(await page.locator(".grade-trend-point:visible").count(), 4);
-  const sampleRoadmap = page.getByRole("region", { name: "Exam roadmap", exact: true });
+  const examHistory = page.getByRole("region", { name: "Academic timeline", exact: true });
+  const sampleRoadmap = page.getByRole("region", { name: "Exam calendar", exact: true });
+  await examHistory.getByText(/^Passed on retake/).first().waitFor();
+  const historyScrollsInsideCard = () => examHistory.locator(".exam-history-viewport").evaluate((viewport) => {
+    const root = document.documentElement;
+    const card = viewport.closest(".exam-history-card")!.getBoundingClientRect();
+    const dashboard = viewport.closest("#panel-dashboard")!.getBoundingClientRect();
+    return viewport.scrollWidth > viewport.clientWidth &&
+      card.left >= dashboard.left - 1 && card.right <= dashboard.right + 1 &&
+      root.scrollWidth <= root.clientWidth + 1;
+  });
+  const historyPoints = examHistory.locator(".exam-history-point");
+  const retakeBranches = examHistory.locator(".exam-history-paths > g");
+  const historyExamCount = () => historyPoints.evaluateAll((points) => new Set(points.map((point) => point.getAttribute("data-exam-id"))).size);
+  const statisticsHistory = historyPoints.filter({ has: page.getByText("Statistics", { exact: true }) });
+  ok(await statisticsHistory.evaluateAll((points) => {
+    const [fork, passed] = points.map((point) => point.querySelector(".exam-history-marker")!.getBoundingClientRect());
+    const trunk = document.querySelector(".exam-history-main-line")!.getBoundingClientRect();
+    const branch = [...document.querySelectorAll(".exam-history-paths > g")]
+      .find((group) => group.getAttribute("data-exam-id") === points[0].getAttribute("data-exam-id"));
+    const merge = branch?.querySelector(".exam-history-merge-marker")?.getBoundingClientRect();
+    return !!merge && fork.left < passed.left && Math.abs(fork.top - passed.top) < 1 &&
+      passed.right < merge.left && Math.abs(merge.top + merge.height / 2 - trunk.top) < 1;
+  }), "The successful retake stays on its branch before a separate merge on the main line");
+  equal(await examHistory.locator(".exam-history-points").count(), 1);
+  equal(await retakeBranches.locator(".exam-history-merge-marker").count(), 3, "The small sample shows three resolved retakes");
+  ok(await examHistory.evaluate((card) => {
+    const trunk = card.querySelector<SVGPathElement>(".exam-history-main-line")!;
+    const marker = card.querySelector(".exam-history-point .exam-history-marker")!.getBoundingClientRect();
+    const matrix = trunk.getScreenCTM();
+    return matrix !== null && Math.abs(trunk.getPointAtLength(0).matrixTransform(matrix).x - (marker.left + marker.width / 2)) < 1;
+  }), "The timeline begins at the first exam marker");
+  equal(await historyExamCount(), 5, "Every sample exam appears in the same graph");
+  await historyPoints.getByText("Calculus", { exact: true }).waitFor();
+  const economicsHistory = historyPoints.filter({ has: page.getByText("Economics", { exact: true }) });
+  await economicsHistory.getByText("Scheduled", { exact: true }).waitFor();
+  ok(await economicsHistory.evaluate((point) => {
+    const marker = point.querySelector(".exam-history-marker")!;
+    const canvas = point.closest(".exam-history-canvas")!;
+    const scheduled = getComputedStyle(canvas.querySelector(".exam-history-main-line[data-pending]")!);
+    const main = getComputedStyle(canvas.querySelector(".exam-history-main-line:not([data-pending])")!);
+    const retake = getComputedStyle(canvas.querySelector(".exam-history-branch-line")!);
+    return marker.querySelector('[data-icon="timer"]') !== null && getComputedStyle(marker).borderTopStyle === "solid" &&
+      scheduled.strokeDasharray === "none" && scheduled.stroke !== main.stroke &&
+      parseFloat(main.strokeWidth) > parseFloat(retake.strokeWidth);
+  }), "The main line is thicker than the retake branches and scheduled exams use solid clock markers");
+  ok(await examHistory.evaluate((card) => {
+    const graph = card.querySelector(".exam-history-viewport")!.getBoundingClientRect();
+    const legend = card.querySelector(".exam-history-legend")!.getBoundingClientRect();
+    const note = card.querySelector("#exam-history-description")!.getBoundingClientRect();
+    return graph.bottom <= legend.top && legend.bottom <= note.top;
+  }), "The legend and explanatory note appear below the timeline");
+  await examHistory.locator(".exam-history-viewport").evaluate((viewport) => { viewport.scrollLeft = 0; });
+  await examHistory.screenshot({ path: `${output}/exam-history-desktop.png`, animations: "disabled" });
+  const historyViewport = page.viewportSize()!;
+  try {
+    await page.setViewportSize({ width: 390, height: 844 });
+    ok(await historyScrollsInsideCard(), "A wide exam timeline scrolls inside the card on a narrow phone");
+    equal(await examHistory.locator(".exam-history-viewport").evaluate((element) => getComputedStyle(element).scrollbarWidth), "none");
+    const laterArrow = examHistory.getByRole("button", { name: "Later exams", exact: true });
+    await laterArrow.waitFor();
+    const dimensions = (button: Locator) => button.evaluate((element) => {
+      const { width, height } = element.getBoundingClientRect();
+      return { width, height };
+    });
+    deepEqual(await dimensions(laterArrow), await dimensions(sampleRoadmap.getByRole("button", { name: "Next month", exact: true })),
+      "Timeline and calendar arrows have the same size");
+    await laterArrow.click();
+    await page.waitForFunction(() => (document.querySelector(".exam-history-viewport")?.scrollLeft ?? 0) > 10);
+    await examHistory.screenshot({ path: `${output}/exam-history-mobile.png`, animations: "disabled" });
+  } finally {
+    await page.setViewportSize(historyViewport);
+  }
   await sampleRoadmap.getByText("Multiple exams on this date", { exact: true }).waitFor();
   await sampleRoadmap.getByRole("button", { name: /^Economics/ }).click();
   const sampleEditor = page.getByRole("dialog", { name: "Edit exam", exact: true });
@@ -1322,6 +1521,9 @@ try {
   await showStudyPage(page, "planning");
   const labEconomics = page.locator("#panel-planning .exam-tile-title").filter({ hasText: /^Lab economics$/ });
   await labEconomics.waitFor();
+  const examActions = page.locator("#exam-card-lab-sample-exam-3 .exam-tile-actions");
+  equal(await examActions.locator(".exam-tile-edit").getAttribute("width"), "22");
+  equal(await examActions.locator(".exam-tile-grip").getAttribute("width"), "22");
   await page.reload();
   await ready(page);
   await labEconomics.waitFor();
@@ -1373,11 +1575,88 @@ try {
   ok(await page.locator("#panel-planning .exam-extra-zones .exam-tiles").evaluateAll((lists) => {
     const completed = lists.find((list) => list.closest('[data-exam-zone="completed"]'));
     const cards = [...(completed?.children ?? [])].slice(0, 5).map((card) => card.getBoundingClientRect());
-    return lists.length === 2 && lists.every((list) => getComputedStyle(list).gridTemplateColumns.split(" ").length === 4) &&
+    return lists.length === 3 && lists.every((list) => getComputedStyle(list).gridTemplateColumns.split(" ").length === 4) &&
       cards.length === 5 && cards.slice(0, 4).every((card) => Math.abs(card.top - cards[0].top) < 1) &&
       cards.every((card) => Math.abs(card.height - cards[0].height) < 1) &&
       cards[4].top > cards[0].top;
   }), "The wide Planning lists fit four evenly sized cards per row on desktop");
+
+  await showStudyPage(page, "dashboard");
+  equal(await historyExamCount(), 24, "The horizontal history includes all scheduled, completed and undated exams");
+  equal(await retakeBranches.locator(".exam-history-next-line").count(), 1, "The larger sample also shows an open retake");
+  ok(await historyScrollsInsideCard(), "A long exam timeline stays inside the Dashboard at desktop width");
+  const writingHistory = historyPoints.filter({ has: page.getByText("Academic Writing", { exact: true }) });
+  const writingBranch = examHistory.locator('.exam-history-paths [data-exam-id="lab-sample-exam-9"]');
+  await writingHistory.getByText("Unscheduled", { exact: true }).waitFor();
+  equal(await writingHistory.locator("time").count(), 0);
+  await showStudyPage(page, "planning");
+  await action({ type: "preferences", patch: { gradeSystem: "outOf30" } });
+  await ready(page);
+  const writing = page.locator("#panel-planning .exam-tile").filter({ has: page.getByText("Academic Writing", { exact: true }) });
+  for (const grade of [17, 18]) {
+    await writing.click();
+    await waitForEntrance(sampleEditor);
+    await sampleEditor.getByRole("switch", { name: "Exam taken", exact: true }).click();
+    const slider = sampleEditor.getByRole("slider", { name: "Grade", exact: true });
+    await slider.scrollIntoViewIfNeeded();
+    const track = await sampleEditor.locator(".exam-grade-range-visual").boundingBox();
+    ok(track);
+    await page.mouse.click(track.x + track.width * (grade + 1) / 31, track.y + track.height / 2);
+    equal(await slider.getAttribute("aria-valuetext"), `${grade}/30`);
+    await sampleEditor.getByRole("button", { name: "Save exam", exact: true }).click();
+    await sampleEditor.waitFor({ state: "hidden" });
+    const zone = page.getByRole("region", { name: grade === 17 ? "To retake" : "Completed", exact: true });
+    await zone.getByText("Academic Writing", { exact: true }).waitFor();
+    if (grade === 17) {
+      const toggle = zone.getByRole("button", { name: "To retake", exact: true });
+      await writing.getByText("17/30", { exact: true }).waitFor();
+      await writing.getByText("Schedule a retake", { exact: true }).waitFor();
+      await zone.screenshot({ path: `${output}/planning-to-retake.png`, animations: "disabled" });
+      await toggle.click();
+      equal(await toggle.getAttribute("aria-expanded"), "false");
+      await writing.waitFor({ state: "hidden" });
+      await toggle.press("Enter");
+      equal(await toggle.getAttribute("aria-expanded"), "true");
+      await writing.waitFor();
+      const { serverNow, preferences: { dateFormat } } = await snapshot();
+      const nextDate = localDayKey(new Date(serverNow));
+      await writing.getByText("Schedule a retake", { exact: true }).click();
+      await waitForEntrance(sampleEditor);
+      const nextSitting = sampleEditor.getByRole("textbox", { name: "Next sitting", exact: true });
+      ok(await nextSitting.evaluate((input) => input === document.activeElement));
+      await nextSitting.fill(formatExamDate(nextDate, dateFormat));
+      await sampleEditor.getByRole("button", { name: "Save exam", exact: true }).click();
+      await sampleEditor.waitFor({ state: "hidden" });
+      await zone.locator(`[datetime="${nextDate}"]`).waitFor();
+      await showStudyPage(page, "dashboard");
+      await sampleRoadmap.getByRole("button", { name: "Today", exact: true }).click();
+      await sampleRoadmap.locator(".exam-roadmap-dates").getByRole("button", { name: /Academic Writing/ }).waitFor();
+      await writingHistory.getByText("Next sitting", { exact: true }).waitFor();
+      equal(await writingHistory.and(page.locator("[data-phase='fork']")).count(), 1);
+      equal(await writingHistory.and(page.locator("[data-phase='pending'][data-retry='true']")).count(), 1);
+      equal(await writingBranch.locator(".exam-history-merge-marker").count(), 0);
+      equal(await writingBranch.locator(".exam-history-next-line").count(), 1);
+      await examHistory.screenshot({ path: `${output}/exam-history-open-retake.png`, animations: "disabled" });
+      await showStudyPage(page, "planning");
+      await zone.getByText("Academic Writing", { exact: true }).waitFor();
+    }
+  }
+  const linearAlgebra = page.locator("#panel-planning .exam-tile").filter({ has: page.getByText("Linear Algebra", { exact: true }) });
+  await linearAlgebra.click();
+  await waitForEntrance(sampleEditor);
+  await sampleEditor.getByRole("switch", { name: "Exam taken", exact: true }).click();
+  equal(await sampleEditor.getByRole("slider", { name: "Grade", exact: true }).getAttribute("aria-valuetext"), "No grade");
+  await sampleEditor.getByRole("button", { name: "Save exam", exact: true }).click();
+  await sampleEditor.waitFor({ state: "hidden" });
+  await page.getByRole("region", { name: "Completed", exact: true }).getByText("Linear Algebra", { exact: true }).waitFor();
+  await showStudyPage(page, "dashboard");
+  equal(await historyExamCount(), 24, "Recording an attempt preserves every exam");
+  equal(await writingHistory.count(), 2);
+  equal(await writingHistory.and(page.locator("[data-phase='fork']")).count(), 1);
+  equal(await writingHistory.and(page.locator("[data-phase='retake-passed'][data-retry='true']")).count(), 1);
+  equal(await writingBranch.locator(".exam-history-merge-marker").count(), 1);
+  await writingHistory.getByText("Passed on retake · 18/30", { exact: true }).waitFor();
+
   await openDemoPanel();
   await sampleExamsToggle.click();
   await action({ type: "preferences", patch: { gradeSystem: liveGradeSystem } });
@@ -2666,7 +2945,7 @@ try {
   equal(await editor.evaluate((popup) => getComputedStyle(popup).animationName), "dialog-opening-bounce");
   await waitForEntrance(editor);
   await verifyCenteredFooterLabels(editor.locator(".exam-editor-actions"));
-  equal(await editor.getByRole("switch", { name: "Mark exam as completed", exact: true }).isChecked(), false);
+  equal(await editor.getByRole("switch", { name: "Exam taken", exact: true }).isChecked(), false);
   const nameField = editor.getByLabel("Exam name");
   const gradeField = editor.getByRole("textbox", { name: "Grade", exact: true });
   const gradeSlider = editor.getByRole("slider", { name: "Grade", exact: true });
@@ -2777,7 +3056,7 @@ try {
       .map((box) => box.getBoundingClientRect());
     const gapCenters = [[first, middle], [middle, last]].map(([left, right]) => ({
       x: (left.right + right.left) / 2,
-      y: (Math.max(left.top, right.top) + Math.min(left.bottom, right.bottom)) / 2,
+      y: (left.top + left.bottom + right.top + right.bottom) / 4,
     }));
     const arrows = [...timeline.querySelectorAll(".exam-session-connector")].map((arrow) => arrow.getBoundingClientRect());
     return Math.abs(bounds.width - contentWidth) < 1 &&
@@ -2790,6 +3069,31 @@ try {
   const createdExam = (await snapshot()).exams.find((exam) => exam.name === examName);
   ok(createdExam);
   equal(createdExam.session, "winter", "The automatically selected session is saved with the exam");
+  const sessionArrows = page.locator("#panel-planning .exam-session-connector");
+  const originalArrowOffset = await sessionArrows.first().evaluate((arrow) => {
+    const top = arrow.closest(".exam-timeline")!.getBoundingClientRect().top;
+    const bounds = arrow.getBoundingClientRect();
+    return (bounds.top + bounds.bottom) / 2 - top;
+  });
+  const temporaryWinterExams = ["browser-arrow-height-first", "browser-arrow-height-second"];
+  try {
+    for (const id of temporaryWinterExams) {
+      await action({ type: "exam.create", exam: { id, name: id, academicYear: createdExam.academicYear, session: "winter" } });
+    }
+    await ready(page);
+    await page.waitForFunction((previousOffset) => {
+      const timeline = document.querySelector("#panel-planning .exam-timeline")!;
+      const [left, right] = Array.from(timeline.querySelectorAll(".exam-tiles, .exam-zone-empty"))
+        .map((box) => box.getBoundingClientRect());
+      const arrow = timeline.querySelector(".exam-session-connector")!.getBoundingClientRect();
+      const center = (arrow.top + arrow.bottom) / 2;
+      const expected = (left.top + left.bottom + right.top + right.bottom) / 4;
+      return center - timeline.getBoundingClientRect().top > previousOffset + 8 && Math.abs(center - expected) < 1;
+    }, originalArrowOffset, { timeout: 5000 });
+  } finally {
+    for (const id of temporaryWinterExams) await action({ type: "exam.delete", id });
+  }
+  await ready(page);
   await action({ type: "exam.update", id: createdExam.id, patch: { examDate: null } });
   await winterDate.waitFor({ state: "detached" });
   const undatedWinterBounds = await winterTile.boundingBox();
@@ -2991,11 +3295,22 @@ try {
   await winterTotals.getByText("16 CATS", { exact: true }).waitFor();
   const completedExams = page.getByRole("region", { name: "Completed", exact: true });
   await ready(page);
-  await dropExam(page, resitTile, completedExams.getByText("No completed exams", { exact: true }), completedExams);
+  await startExamDrag(page, resitTile, completedExams.getByText("No completed exams", { exact: true }));
+  try {
+    equal(await completedExams.getAttribute("data-drop-ready"), "false", "Dragging cannot save a passing result");
+  } finally {
+    await page.mouse.up();
+  }
+  await page.locator(".exam-drag-preview").waitFor({ state: "detached" });
+  await resitTile.click();
+  await waitForEntrance(editor);
+  await editor.getByRole("switch", { name: "Exam taken", exact: true }).click();
+  await editor.getByRole("button", { name: "Save exam", exact: true }).click();
+  await editor.waitFor({ state: "hidden" });
   const completedTile = completedExams.getByRole("button", { name: examName });
   await completedTile.locator(dateOnTile).waitFor();
   await ready(page);
-  equal((await snapshot()).exams.find(({ id }) => id === createdExam.id)?.completed, true, "Dropping the exam into Completed saves its status");
+  equal((await snapshot()).exams.find(({ id }) => id === createdExam.id)?.completed, true, "Saving the result moves the exam to Completed");
   const completedTotals = completedExams.getByTestId("exam-zone-totals").locator("span");
   deepEqual(await completedTotals.allTextContents(), ["1 exam", "100 CATS"], "Completed includes the exam’s credits");
   const completedToggle = completedExams.getByRole("button", { name: "Completed", exact: true });
@@ -3220,7 +3535,7 @@ try {
   await page.getByTestId("dashboard-graduation-base").getByText("102.67/110", { exact: true }).waitFor();
   const gradeTrend = page.getByRole("region", { name: "Grade trend", exact: true });
   await gradeTrend.locator(".study-card-note").getByText("Add another exam date to compare.").waitFor();
-  const roadmap = page.getByRole("region", { name: "Exam roadmap", exact: true });
+  const roadmap = page.getByRole("region", { name: "Exam calendar", exact: true });
   const examMonthLabel = new Intl.DateTimeFormat("en", { month: "long", year: "numeric", timeZone: "UTC" })
     .format(new Date(`${examDate}T00:00:00Z`));
   const currentCalendarDate = await roadmap.locator("td[data-today] time").getAttribute("datetime");
@@ -3260,7 +3575,7 @@ try {
   ok(await roadmapDay.evaluate((button) => getComputedStyle(button).boxShadow) !== dayShadow,
     "Hovering over the exam visibly highlights its calendar day");
   equal(await roadmapDay.getAttribute("aria-pressed"), "false", "Hovering keeps the agenda on the whole month");
-  await roadmap.getByRole("heading", { name: "Exam roadmap", exact: true }).hover();
+  await roadmap.getByRole("heading", { name: "Exam calendar", exact: true }).hover();
   await highlightedDay.waitFor({ state: "hidden" });
   await agendaExam.click();
   await waitForEntrance(editor);
@@ -3541,7 +3856,7 @@ try {
   }
   await mobileCompletedTile.tap();
   await waitForEntrance(mobileEditor);
-  const completionSwitch = mobileEditor.getByRole("switch", { name: "Mark exam as completed", exact: true });
+  const completionSwitch = mobileEditor.getByRole("switch", { name: "Exam taken", exact: true });
   const mobileGrade = mobileEditor.getByRole("textbox", { name: "Grade", exact: true });
   const mobileGradeSlider = mobileEditor.getByRole("slider", { name: "Grade", exact: true });
   const [mobileFieldBounds, mobileSliderBounds] = await Promise.all([mobileGrade.boundingBox(), mobileGradeSlider.boundingBox()]);

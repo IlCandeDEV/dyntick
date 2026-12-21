@@ -110,6 +110,10 @@ export function isDateFormat(value: unknown): value is DateFormat {
   return DATE_FORMATS.some((format) => format === value);
 }
 
+export type ExamOutcome = "passed" | "notPassed";
+export type ExamResult = { id: string; date: string; grade: string | null };
+export type ExamAttempt = ExamResult & { outcome: ExamOutcome };
+
 export interface Exam {
   id: string;
   name: string;
@@ -119,6 +123,43 @@ export interface Exam {
   examDate: string | null;
   completed: boolean;
   grade: string | null;
+  attempts?: readonly ExamAttempt[];
+}
+
+export function isExamAttempt(value: unknown): value is ExamAttempt {
+  if (!value || typeof value !== "object") return false;
+  const { id, date, outcome, grade } = value as Partial<ExamAttempt>;
+  return typeof id === "string" && id.length > 0 && id.length <= 128 && isExamDate(date) &&
+    (outcome === "passed" || outcome === "notPassed") &&
+    (grade === null || (typeof grade === "string" && grade.length <= MAX_EXAM_GRADE_LENGTH));
+}
+
+export function examResultOutcome(grade: string | null): ExamOutcome {
+  const score = grade ? /^(\d{1,2})\s*\/\s*30$/.exec(grade) : null;
+  return score && Number(score[1]) < 18 ? "notPassed" : "passed";
+}
+
+export function recordExamResult(exam: Exam, result: ExamResult): Exam | null {
+  const history = exam.attempts ?? [];
+  const latest = history.at(-1);
+  const existing = exam.completed && latest?.outcome === "passed" ? latest : undefined;
+  const earlier = existing ? history.slice(0, -1) : history;
+  if (earlier.some(({ id }) => id === result.id)) return null;
+  const previous = earlier.at(-1);
+  if (previous && result.date < previous.date) return null;
+  const attempt = { ...result, id: existing?.id ?? result.id, outcome: examResultOutcome(result.grade) };
+  const attempts = [...earlier, attempt];
+  return attempt.outcome === "passed"
+    ? { ...exam, attempts, completed: true, grade: attempt.grade }
+    : { ...exam, attempts, completed: false, grade: null, examDate: null, session: null };
+}
+
+export function examHistory(exam: Exam): readonly ExamAttempt[] {
+  const history = exam.attempts ?? [];
+  if (exam.completed && isExamDate(exam.examDate) && history.at(-1)?.outcome !== "passed") {
+    return [...history, { id: "completed", outcome: "passed", date: exam.examDate, grade: exam.grade }];
+  }
+  return history;
 }
 
 export function examRoadmap(exams: readonly Exam[]) {
@@ -228,14 +269,17 @@ export function examProgress(exams: readonly Exam[], trendSystem: GradeSystem = 
   return { completed, averages, weightedAverages, graduationBase, gradeTrend };
 }
 
-export type ExamZone = ExamSession | "unscheduled" | "completed";
+export type ExamZone = ExamSession | "unscheduled" | "retake" | "completed";
 export type ExamZones = Record<ExamZone, { exams: Exam[]; credits: number }>;
+type ExamPlacement = Pick<Exam, "completed" | "session" | "attempts">;
 
-export function examDestination(exam: Pick<Exam, "completed" | "session">): ExamZone {
-  return exam.completed ? "completed" : exam.session ?? "unscheduled";
+export function examDestination(exam: ExamPlacement): ExamZone {
+  if (exam.completed) return "completed";
+  if (exam.attempts?.at(-1)?.outcome === "notPassed") return "retake";
+  return exam.session ?? "unscheduled";
 }
 
-export function reorderExams<T extends Pick<Exam, "id" | "academicYear" | "session" | "completed">>(
+export function reorderExams<T extends Pick<Exam, "id" | "academicYear" | "examDate"> & ExamPlacement>(
   exams: readonly T[], id: string, beforeId: string | null,
 ): readonly T[] {
   const exam = exams.find((item) => item.id === id);
@@ -243,7 +287,7 @@ export function reorderExams<T extends Pick<Exam, "id" | "academicYear" | "sessi
   const zone = examDestination(exam);
   const slots: number[] = [];
   exams.forEach((item, index) => {
-    if (item.academicYear === exam.academicYear && examDestination(item) === zone) slots.push(index);
+    if (item.academicYear === exam.academicYear && item.examDate === exam.examDate && examDestination(item) === zone) slots.push(index);
   });
   const from = slots.findIndex((slot) => exams[slot].id === id);
   const anchor = beforeId === null ? slots.length : slots.findIndex((slot) => exams[slot].id === beforeId);
@@ -257,16 +301,30 @@ export function reorderExams<T extends Pick<Exam, "id" | "academicYear" | "sessi
   return reordered;
 }
 
-export function examZonesForYear(exams: readonly Exam[], year: number): ExamZones {
+function compareExamDates(first: string | null, second: string | null, today: string) {
+  if (first === second) return 0;
+  if (!first) return 1;
+  if (!second) return -1;
+  const firstPast = first < today;
+  const secondPast = second < today;
+  if (firstPast !== secondPast) return Number(firstPast) - Number(secondPast);
+  const chronological = first < second ? -1 : 1;
+  return firstPast ? -chronological : chronological;
+}
+
+export function examZonesForYear(exams: readonly Exam[], year: number, today: string): ExamZones {
   const zones: ExamZones = {
     winter: { exams: [], credits: 0 }, summer: { exams: [], credits: 0 }, resit: { exams: [], credits: 0 },
-    unscheduled: { exams: [], credits: 0 }, completed: { exams: [], credits: 0 },
+    unscheduled: { exams: [], credits: 0 }, retake: { exams: [], credits: 0 }, completed: { exams: [], credits: 0 },
   };
   for (const exam of exams) {
     if (exam.academicYear !== year) continue;
     const zone = zones[examDestination(exam)];
     zone.exams.push(exam);
     zone.credits += exam.credits;
+  }
+  for (const zone of Object.values(zones)) {
+    zone.exams.sort((left, right) => compareExamDates(left.examDate, right.examDate, today));
   }
   return zones;
 }
@@ -296,8 +354,8 @@ export function nextUpcomingExam(exams: readonly Exam[], today: string) {
 export type ExamPatch = Partial<Pick<Exam, "name" | "session" | "credits" | "examDate" | "completed" | "grade">>;
 
 export type ExamAction =
-  | { type: "exam.create"; exam: Pick<Exam, "id" | "academicYear" | "name" | "session"> & ExamPatch }
-  | { type: "exam.update"; id: string; patch: ExamPatch }
+  | { type: "exam.create"; exam: Pick<Exam, "id" | "academicYear" | "name" | "session"> & ExamPatch; result?: ExamResult }
+  | { type: "exam.update"; id: string; patch: ExamPatch; result?: ExamResult }
   | { type: "exam.reorder"; id: string; beforeId: string | null }
   | { type: "exam.delete"; id: string };
 
