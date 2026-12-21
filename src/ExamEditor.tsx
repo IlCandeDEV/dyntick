@@ -10,7 +10,7 @@ import { SelectMenu } from "./SelectMenu.tsx";
 import type { Messages } from "./i18n.ts";
 import {
   acceptsExamGradeInput, examGradeFromPosition, examGradeRange, examHistory, examSessionForDate, EXAM_SESSIONS, formatAcademicYear, formatExamDate, isExamSession,
-  examResultOutcome, isPointGradeSystem, MAX_EXAM_CREDITS, MAX_EXAM_GRADE_LENGTH, MAX_EXAM_NAME_LENGTH, NO_GRADE_POSITION,
+  isPointGradeSystem, MAX_EXAM_CREDITS, MAX_EXAM_GRADE_LENGTH, MAX_EXAM_NAME_LENGTH, NO_GRADE_POSITION,
   parseExamDate, parseExamGrade, recordExamResult,
   type CreditSystem, type DateFormat, type Exam, type ExamAction, type ExamAttempt, type ExamPatch, type ExamSession, type GradeSystem, type SessionMonths,
 } from "./planning.ts";
@@ -97,7 +97,6 @@ export function ExamEditor({ editor, exams, currentExam, creditSystem, gradeSyst
   const invalidAttemptDate = previousDate !== undefined && (
     needsResult ? attemptDate < previousDate : retake && examDate !== null && examDate < previousDate
   );
-  const goingToRetake = needsResult && grade !== undefined && examResultOutcome(grade) === "notPassed";
   const datePattern = messages.datePatterns[inputFormat];
   const dismiss = useCallback(() => closeDialog(dialog.current, onDismiss), [onDismiss]);
   const savedEdit = submitted && currentExam && Object.entries(submitted.patch).every(
@@ -297,7 +296,7 @@ export function ExamEditor({ editor, exams, currentExam, creditSystem, gradeSyst
             </div>
           </div>
           {invalidGrade && <p id="exam-grade-hint" className="field-hint">{copy.examGradeErrors[inputGradeSystem]}</p>}
-          {goingToRetake && !invalidAttemptDate && <p className="exam-retake-note" role="status">{messages.examAttempts.movesToRetake}</p>}
+          {taken && inputGradeSystem === "outOf30" && <p className="exam-retake-note">{messages.examAttempts.retakeGradeHint}</p>}
         </fieldset>
         {confirming && <div className="exam-remove-confirmation">
           <p ref={confirmQuestion} tabIndex={-1}>{copy.confirmRemove}</p>

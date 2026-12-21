@@ -3403,6 +3403,11 @@ try {
   const dragX = sliderBounds.x + sliderBounds.width * .65;
   await page.mouse.move(sliderBounds.x + 10, sliderMidY);
   await page.mouse.down();
+  await page.mouse.move(trackBounds.x + trackBounds.width * 13 / 31, sliderMidY, { steps: 4 });
+  equal(await gradeField.inputValue(), "12/30", "The drag can select a retake grade");
+  const boundsAtRetakeGrade = await gradeSlider.boundingBox();
+  ok(boundsAtRetakeGrade && Math.abs(boundsAtRetakeGrade.y - sliderBounds.y) < 1,
+    "The grade slider stays in place when dragging across the retake threshold");
   await page.mouse.move(dragX, sliderMidY, { steps: 8 });
   await gradeTooltip.waitFor();
   await hoverTooltip.waitFor({ state: "hidden" });

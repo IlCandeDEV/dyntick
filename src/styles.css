@@ -2222,7 +2222,7 @@ button.activity-cell:active { background-color: color-mix(in srgb, var(--cell-fi
 .exam-editor-attempts ol { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .exam-editor-attempts li { display: flex; flex-wrap: wrap; gap: 4px 10px; color: var(--muted); }
 .exam-editor-attempts [data-outcome="notPassed"] { color: var(--workload-heavy-ink); }
-.exam-retake-note { margin: 0; color: var(--workload-heavy-ink); font-size: 13px; }
+.exam-retake-note { margin: 0; color: var(--muted); font-size: 13px; }
 .exam-editor-grade-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .exam-editor-honours { display: flex; align-items: center; gap: var(--spacing-2, 8px); }
 .exam-editor-honours[data-available="false"] { visibility: hidden; }
