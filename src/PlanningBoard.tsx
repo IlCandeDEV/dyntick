@@ -51,9 +51,9 @@ export class PlanningBoard extends Component<Props, Record<string, never>, Posit
     const closingDialog = this.board.current?.querySelector(".exam-edit-dialog[open][data-closing]");
     let delay = 0;
     for (const transition of closingDialog?.getAnimations() ?? []) {
-      const endTime = transition.effect?.getComputedTiming().endTime ?? 0;
+      const endTime = transition.effect?.getComputedTiming().endTime;
       const elapsed = typeof transition.currentTime === "number" ? transition.currentTime : 0;
-      if (Number.isFinite(endTime)) delay = Math.max(delay, endTime - elapsed);
+      if (typeof endTime === "number" && Number.isFinite(endTime)) delay = Math.max(delay, endTime - elapsed);
     }
     for (const [id, end] of last) {
       if (id === this.props.landingExamId) continue;
