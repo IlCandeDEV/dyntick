@@ -39,7 +39,7 @@ export function cyclePhases(preferences: Preferences, timer: TimerState): CycleP
   return phases;
 }
 
-const CYCLE_FACE = { width: 45, height: 45, radius: 12 } as const;
+const CYCLE_FACE = { width: 45, height: 45 } as const;
 const ARROW_VERTICES = [[-3.5, -3.5], [0, 0], [-3.5, 3.5]] as const;
 export const CYCLE_ARROW_PATH = `M ${ARROW_VERTICES.map((point) => point.join(" ")).join(" ")}`;
 export const CYCLE_ARROW_STROKE = 2;

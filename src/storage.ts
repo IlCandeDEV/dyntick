@@ -23,6 +23,8 @@ import {
 export const PREFERENCES_KEY = "dyntick.preferences.v1";
 export const TIMER_KEY = "dyntick.timer.v1";
 export const ONBOARDING_SEEN_KEY = "dyntick.onboarding.v1";
+export const RELEASE_NOTES_VERSION_KEY = "dyntick.release-notes-version.v1";
+export const UPDATE_NOTICE_VERSION_KEY = "dyntick.update-notice-version.v1";
 
 export interface StorageLike {
   getItem(key: string): string | null;

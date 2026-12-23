@@ -183,9 +183,10 @@ export const PlanningPage = memo(function PlanningPage({ exams, creditSystem, gr
     const reorderTargetId = reordering && drag?.destination === destination ? drag.targetId : undefined;
     const reorderGroup = reordering && draggedExam ? items.filter((exam) => exam.examDate === draggedExam.examDate) : [];
     const planningDrag = drag?.origin !== "completed" && drag?.origin !== "retake";
-    const canDrop = !editingLocked && draggedExam && (reordering
+    const canDrop = !editingLocked && Boolean(draggedExam) && (reordering
       ? reorderGroup.length > 1 && (!collapsible || expanded)
       : planningDrag && !collapsible);
+    const showDropBorder = draggedExam ? canDrop : !editingLocked && !collapsible;
     const dateCounts = new Map<string | null, number>();
     if (collapsible) {
       for (const exam of items) dateCounts.set(exam.examDate, (dateCounts.get(exam.examDate) ?? 0) + 1);
@@ -248,7 +249,7 @@ export const PlanningPage = memo(function PlanningPage({ exams, creditSystem, gr
     </p>;
     return (
       <section className="exam-zone" aria-labelledby={`exam-zone-${destination}`} data-exam-zone={destination}
-        data-drop-ready={!!canDrop} data-drop-active={!!canDrop && drag?.destination === destination}
+        data-drop-available={showDropBorder} data-drop-ready={canDrop} data-drop-active={canDrop && drag?.destination === destination}
         onDragOver={(event) => {
           if (!canDrop || !drag) return;
           const targetId = reordering ? dropTargetId(event.target) : undefined;

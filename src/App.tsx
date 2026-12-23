@@ -10,6 +10,7 @@ import { SettingsPage, type PreferenceAction } from "./SettingsPage.tsx";
 import { DashboardPage } from "./DashboardPage.tsx";
 import { CycleMap } from "./CycleMap.tsx";
 import { SiteFooter } from "./SiteFooter.tsx";
+import { RollingDigit } from "./RollingDigit.tsx";
 import { closeDialog, openDialog } from "./dialogMotion.ts";
 import { ACTIVITY_DEMO_HASH, pageFromHash, STREAK_CARD_ID, STUDY_PAGES, StudyPages, type PageDirection, type StudyPage } from "./StudyPages.tsx";
 import { usePomodoro } from "./usePomodoro.ts";
@@ -20,8 +21,8 @@ import { OnboardingDialog, ONBOARDING_PAGES, type OnboardingPage } from "./Onboa
 import { isSettingsTourStep, OnboardingGuide, ONBOARDING_CONTROLS, SETTINGS_TOUR_STEPS, type OnboardingStep } from "./OnboardingGuide.tsx";
 import { GettingStarted } from "./GettingStarted.tsx";
 import { browserStorage, ONBOARDING_SEEN_KEY, readStorage } from "./storage.ts";
-import { readSampleActivitySettings, sampleActivityHistory, writeSampleActivitySettings, type SampleActivitySettings, type SamplePreset } from "./sampleActivity.ts";
-import { applySampleExamAction, createSampleExams, readSampleExams, sampleExamCount, sampleExamsForGradeSystem, writeSampleExams } from "./sampleExams.ts";
+import { readSampleActivitySettings, sampleActivityHistory, writeSampleActivitySettings, type SampleActivitySettings } from "./sampleActivity.ts";
+import { applySampleExamAction, createSampleExams, readSampleExams, sampleExamCount, sampleExamsForGradeSystem, writeSampleExams, type SampleExamSettings } from "./sampleExams.ts";
 import { activityCalendarYears, activityDays, localDayKey, weekFocusMinutes } from "./activity.ts";
 import { academicYearAt, examMonthLabels, FIRST_ACADEMIC_YEAR, planningAcademicYears, type ExamAction } from "./planning.ts";
 import { formatTime, MODES, nextMode, remainingAt, type TimerState } from "./timer.ts";
@@ -140,7 +141,7 @@ function TimerFace({ timer, getNow, active, time }: {
           <span className="timer-digits" aria-hidden="true">
             {Array.from(time).map((character, index) => character === ":"
               ? <span className="timer-colon" key={index}>:</span>
-              : <span className="timer-digit" key={index}><span className="digit-glyph" key={character}>{character}</span></span>)}
+              : <RollingDigit key={index} digit={character} />)}
           </span>
         </div>
       </div>
@@ -155,7 +156,8 @@ export function App() {
   const pomodoro = usePomodoro();
   const syncDialog = useRef<HTMLDialogElement>(null);
   const syncDialogTitle = useRef<HTMLHeadingElement>(null);
-  const { timer, preferences, now, getNow, savePreferences, primaryAction, reset, controlsDisabled } = pomodoro;
+  const updateDialog = useRef<HTMLDialogElement>(null);
+  const { timer, preferences, now, getNow, savePreferences, primaryAction, reset, controlsDisabled, changePlanning } = pomodoro;
   const [{ page: activePage, direction, activityDemo }, setNavigation] = useState<{
     page: StudyPage; direction: PageDirection | null; activityDemo: boolean;
   }>(
@@ -163,6 +165,7 @@ export function App() {
   );
   const [sampleSettings, setSampleSettings] = useState(readSampleActivitySettings);
   const [sampleExamSettings, setSampleExamSettings] = useState(readSampleExams);
+  const [dayNotePending, setDayNotePending] = useState(false);
   const [onboarding, setOnboarding] = useState(() => {
     const saved = readStorage(browserStorage("localStorage"), ONBOARDING_SEEN_KEY);
     return saved === "seen" || saved === "started" ? saved : null;
@@ -322,13 +325,13 @@ export function App() {
     setSampleSettings(settings);
     writeSampleActivitySettings(settings);
   }, []);
-  const changeSampleExamSettings = (enabled: boolean, preset: SamplePreset, count: number) => {
+  const changeSampleExamSettings = (enabled: boolean, { preset, count, placement }: Pick<SampleExamSettings, "preset" | "count" | "placement">) => {
     setSampleExamSettings((current) => {
-      if (enabled === (current.exams !== null) && preset === current.preset && count === current.count) return current;
+      if (enabled === (current.exams !== null) && preset === current.preset && count === current.count && placement === current.placement) return current;
       const requested = sampleExamCount(preset, count);
       const { gradeSystem } = preferences;
-      const exams = enabled ? createSampleExams(todayKey, currentPlanningYear, pomodoro.sessionMonths, requested, gradeSystem) : null;
-      return { preset, count, gradeSystem, exams };
+      const exams = enabled ? createSampleExams(todayKey, currentPlanningYear, pomodoro.sessionMonths, requested, gradeSystem, { placement }) : null;
+      return { ...current, preset, count, placement, gradeSystem, exams };
     });
   };
   const regenerateSampleExams = () => {
@@ -336,7 +339,8 @@ export function App() {
     const count = sampleExamCount(sampleExamSettings.preset, sampleExamSettings.count);
     const regenerated = {
       ...sampleExamSettings,
-      exams: createSampleExams(todayKey, currentPlanningYear, pomodoro.sessionMonths, count, examGradeSystem, sampleExams),
+      exams: createSampleExams(todayKey, currentPlanningYear, pomodoro.sessionMonths, count, examGradeSystem,
+        { placement: sampleExamSettings.placement, previousExams: sampleExams }),
     };
     setSampleExamSettings(regenerated);
     return regenerated;
@@ -348,7 +352,17 @@ export function App() {
     if (pomodoro.ready) setSampleExamSettings((current) => sampleExamsForGradeSystem(current, preferences.gradeSystem));
   }, [pomodoro.ready, preferences.gradeSystem]);
   useEffect(() => writeSampleExams(sampleExamSettings), [sampleExamSettings]);
-  const changeExam = sampleExamsEnabled ? changeSampleExam : pomodoro.changePlanning;
+  const changeExam = sampleExamsEnabled ? changeSampleExam : changePlanning;
+  const saveExamDayNote = useCallback(async (date: string, text: string) => {
+    if (!sampleExamsEnabled) return changePlanning({ type: "agenda.note", date, text });
+    setSampleExamSettings((current) => {
+      const dayNotes = { ...current.dayNotes };
+      if (text) dayNotes[date] = text;
+      else delete dayNotes[date];
+      return { ...current, dayNotes };
+    });
+    return true;
+  }, [sampleExamsEnabled, changePlanning]);
   const examSaving = !sampleExamsEnabled && pomodoro.busy;
   const examDisabled = !sampleExamsEnabled && controlsDisabled;
 
@@ -366,7 +380,7 @@ export function App() {
     settings: { label: copy.settingsLink, icon: "settings" },
   } as const;
   const syncState = pomodoro.connection === "offline" ? "offline" : !pomodoro.ready ? "loading"
-    : pomodoro.busy ? "saving" : pomodoro.conflict ? "conflict" : "saved";
+    : pomodoro.busy ? "saving" : pomodoro.conflict ? "conflict" : dayNotePending ? "saving" : "saved";
   const synced = syncState === "saved";
   const syncFailed = syncState === "offline" || syncState === "conflict";
   const syncMessage = syncState === "offline" ? copy.syncOffline : syncState === "loading" ? copy.syncLoading
@@ -648,7 +662,10 @@ export function App() {
             {sampleExamsEnabled && (visiblePage === "dashboard" || visiblePage === "planning") &&
               <p className="activity-demo-notice" role="status">{copy.activityDemo.examsActive}</p>}
             <StudyPages active={visiblePage} direction={direction} messages={copy} pages={{
-              dashboard: <DashboardPage key={sampleExamsEnabled ? "sample" : "live"} exams={visibleExams} active={visiblePage === "dashboard"}
+              dashboard: <DashboardPage key={sampleExamsEnabled ? "sample" : `live-${pomodoro.instanceId ?? ""}`}
+                exams={visibleExams} active={visiblePage === "dashboard"}
+                dayNotes={sampleExamsEnabled ? sampleExamSettings.dayNotes : pomodoro.examDayNotes} onSaveDayNote={saveExamDayNote}
+                onDayNotePendingChange={setDayNotePending}
                 showGraduationBase={preferences.gradeSystem === "outOf30"}
                 creditSystem={examCreditSystem} gradeSystem={examGradeSystem} dateFormat={preferences.dateFormat} weekStart={preferences.weekStart} sessionMonths={pomodoro.sessionMonths}
                 today={todayKey} messages={copy} disabled={examDisabled} saving={examSaving}
@@ -740,9 +757,10 @@ export function App() {
             }} />
             {activityDemo && <ActivityDemoPanel settings={sampleSettings} onChange={changeSampleSettings} copy={copy}
               examSettings={sampleExamSettings} onSampleExamsChange={changeSampleExamSettings} onRegenerateSampleExams={regenerateSampleExams}
-              onPreviewOnboarding={() => setPreviewOnboarding(true)} />}
+              onPreviewOnboarding={() => setPreviewOnboarding(true)} onPreviewUpdate={() => openDialog(updateDialog.current)} />}
 
-            <SiteFooter copy={copy} />
+            <SiteFooter copy={copy} returning={onboarding !== null} updateDialog={updateDialog}
+              canShowUpdate={pomodoro.ready && onboarding !== null && !tour && !activityDemo && !timerFullScreen.fullScreen && !timerFullScreen.expanded} />
           </main>
         </div>
         <dialog ref={syncDialog} id="sync-storage" className="info-dialog" aria-labelledby="sync-storage-title" onCancel={(event) => {

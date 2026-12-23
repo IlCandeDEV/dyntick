@@ -42,7 +42,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
-      BASELINE: "4.1.1"
+      BASELINE: "4.2.0"
       ENGINE: ${{ matrix.engine }}
       TZ: UTC
     steps:

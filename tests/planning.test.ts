@@ -3,7 +3,7 @@ import { deepEqual, equal, notEqual, ok } from "node:assert/strict";
 import {
   acceptsExamGradeInput, examGradeBadge, examGradeFromPosition, examGradeRange, EXAM_SESSIONS, examWorkload, examWorkloadLimits,
   adjacentExamMonth, DEFAULT_SESSION_MONTHS, examCalendarWeeks, examProgress, examRoadmap, examSessionForDate, examZonesForYear, formatGradeAverage,
-  examDestination, examHistory, examResultOutcome, GRADE_SYSTEMS, isExamDate, nextUpcomingExam, NO_GRADE_POSITION, parseExamGrade,
+  examDestination, examHistory, examResultOutcome, GRADE_SYSTEMS, isExamDate, nextUpcomingExam, parseExamGrade,
   planningAcademicYears, recordExamResult, reorderExams, type Exam, type ExamAttempt, type ExamZone,
 } from "../src/planning.ts";
 import { examTimeline } from "../src/examTimeline.ts";
@@ -145,7 +145,7 @@ for (const gradeSystem of GRADE_SYSTEMS) {
     for (const [preset, customCount, expectedCount] of [["few", 7, 5], ["many", 7, 24], ["custom", 7, 7]] as const) {
       const count = sampleExamCount(preset, customCount);
       const original = createSampleExams(today, 2026, DEFAULT_SESSION_MONTHS, count, gradeSystem);
-      const regenerated = createSampleExams(today, 2026, DEFAULT_SESSION_MONTHS, count, gradeSystem, original);
+      const regenerated = createSampleExams(today, 2026, DEFAULT_SESSION_MONTHS, count, gradeSystem, { previousExams: original });
       for (const exams of [original, regenerated]) {
         equal(exams.length, expectedCount);
         const { completed, gradeTrend } = examProgress(exams, gradeSystem);
@@ -170,11 +170,34 @@ for (const gradeSystem of GRADE_SYSTEMS) {
   });
 }
 
+test("sample exam placement uses the chosen periods for upcoming sittings", () => {
+  const today = "2027-07-31";
+  const months = { winter: [11], summer: [7], resit: [9] } as const;
+  const automatic = createSampleExams(today, 2026, months, 24, "outOf30");
+  const historicalOrUndated = ({ completed, examDate }: Exam) => completed || examDate === null;
+  for (const placement of ["all", ...EXAM_SESSIONS] as const) {
+    const exams = createSampleExams(today, 2026, months, 24, "outOf30", { placement });
+    deepEqual(exams.filter(historicalOrUndated), automatic.filter(historicalOrUndated));
+    const regenerated = createSampleExams(today, 2026, months, 24, "outOf30", { placement, previousExams: exams });
+    for (const sample of [exams, regenerated]) {
+      const upcoming = sample.filter((exam) => !historicalOrUndated(exam));
+      deepEqual([...new Set(upcoming.map(({ session }) => session))], placement === "all" ? EXAM_SESSIONS : [placement]);
+      for (const { examDate, session } of upcoming) {
+        ok(examDate && examDate >= today && session);
+        ok(months[session].some((month) => month === Number(examDate.slice(5, 7))));
+      }
+      equal(examDestination(sample[7]), "retake", "Scheduling the next sitting preserves the open retake");
+    }
+  }
+});
+
 test("switching the sample grade system refreshes grades and preserves the rest of the sample exams", () => {
   const exams = createSampleExams("2027-01-02", 2026, DEFAULT_SESSION_MONTHS, 5, "outOf30");
   exams[0] = { ...exams[0], name: "Renamed for testing", credits: 7 };
-  const original: SampleExamSettings = { preset: "few", count: 12, gradeSystem: "outOf30", exams };
+  const original: SampleExamSettings = { preset: "few", count: 12, placement: "byDate", gradeSystem: "outOf30", exams,
+    dayNotes: { "2026-03-16": "Review the next chapter" } };
   const updated = sampleExamsForGradeSystem(original, "outOf15");
+  equal(updated.dayNotes, original.dayNotes);
   equal(updated.gradeSystem, "outOf15");
   equal(updated.preset, original.preset);
   equal(updated.count, original.count);
@@ -190,7 +213,7 @@ test("generated exams show overlapping retakes and an open branch in the larger 
   const today = "2027-01-02";
   for (const [count, openBranches] of [[5, 0], [24, 1]]) {
     const original = createSampleExams(today, 2026, DEFAULT_SESSION_MONTHS, count, "outOf30");
-    const regenerated = createSampleExams(today, 2026, DEFAULT_SESSION_MONTHS, count, "outOf30", original);
+    const regenerated = createSampleExams(today, 2026, DEFAULT_SESSION_MONTHS, count, "outOf30", { previousExams: original });
     for (const exams of [original, regenerated]) {
       const { points, branches, laneCount } = examTimeline(exams);
       ok(laneCount >= 4, "At least three retake branches are open at the same time");
@@ -371,7 +394,7 @@ test("credit systems set workload cutoffs at equivalent loads", () => {
   deepEqual(examWorkloadLimits("US"), { lightMax: 7, moderateMax: 12 });
 });
 
-test("exam grades follow the chosen scale and can be left blank", () => {
+test("the grade parser follows the chosen scale and distinguishes empty input", () => {
   equal(acceptsExamGradeInput("28/30", "outOf30"), true);
   equal(acceptsExamGradeInput("30L", "outOf30"), false);
   equal(acceptsExamGradeInput("87,5 %", "percentage"), true);
@@ -408,15 +431,19 @@ test("exam grades follow the chosen scale and can be left blank", () => {
   equal(examGradeBadge("A-"), "A-");
 });
 
-test("the grade slider preserves a separate empty position and follows each grade scale", () => {
-  equal(examGradeRange("outOf30", null).position, NO_GRADE_POSITION);
+test("the grade slider selects only scores on each scale", () => {
+  for (const system of ["outOf30", "outOf15", "letter", "percentage"] as const) {
+    equal(examGradeRange(system, null).position, null);
+    equal(examGradeRange(system, undefined).position, null);
+  }
   equal(examGradeRange("outOf30", "0/30").position, 0);
   equal(examGradeRange("outOf30", "30L").position, 30);
-  equal(examGradeFromPosition("outOf30", NO_GRADE_POSITION), "");
+  equal(examGradeFromPosition("outOf30", 0), "0/30");
   equal(examGradeFromPosition("outOf30", 22), "22/30");
   deepEqual(examGradeRange("outOf15", "0/15"), { system: "outOf15", max: 15, position: 0 });
   equal(examGradeFromPosition("outOf15", 15), "15/15");
   const letter = examGradeRange("letter", "B+");
+  ok(letter.position !== null);
   equal(examGradeFromPosition("letter", letter.position), "B+");
   equal(examGradeFromPosition("letter", letter.position + 1), "A-");
   equal(examGradeFromPosition("letter", 0), "F-");

@@ -1,9 +1,10 @@
-import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Button } from "@astryxdesign/core/Button";
 import { ACTIVITY_MINUTE_LEVELS, activityLevel, calendarMonths, currentStudyStreak, localDayKey, longestStudyStreak, type ActivityDay, type RecordedBreak, type StudyActivity } from "./activity.ts";
+import { CalendarNavigation } from "./CalendarNavigation.tsx";
 import type { Messages } from "./i18n.ts";
 import { Icon } from "./Icons.tsx";
 import type { DateFormat } from "./planning.ts";
-import { SelectMenu } from "./SelectMenu.tsx";
 import { StreakCard } from "./StreakCard.tsx";
 import { StudyStats } from "./StudyStats.tsx";
 import { STREAK_CARD_ID } from "./StudyPages.tsx";
@@ -126,6 +127,9 @@ export function ActivityHistory({ active, activity, days, today, preferredYear, 
     year,
     ...yearChoices,
   ])).sort((a, b) => b - a), [yearChoices, currentYear, year]);
+  const yearIndex = years.indexOf(year);
+  const previousYear = years[yearIndex + 1];
+  const nextYear = years[yearIndex - 1];
   const futureYear = year > currentYear;
   const { sessions, studiedDays } = useMemo(() => {
     let sessions = 0, studiedDays = 0;
@@ -189,14 +193,21 @@ export function ActivityHistory({ active, activity, days, today, preferredYear, 
     setYear(next);
     setSelected(next === currentYear ? today : `${next}-01-01`);
   };
+  const showThisYear = useCallback(() => {
+    setYear(currentYear);
+    setSelected(today);
+  }, [currentYear, today]);
 
   return <>
     <section id="study-activity" className="activity-panel" aria-labelledby="activity-heading">
       <header className="activity-heading">
         <h2 id="activity-heading">{copy.activityTitle}</h2>
-        <SelectMenu label={copy.activityYear} icon="calendar" className="activity-year" value={String(year)}
-          options={years.map((year) => ({ value: String(year), label: String(year) }))}
-          onChange={(value) => { if (value !== null) chooseYear(Number(value)); }} />
+        <Button type="button" label={copy.yearNavigation.current} variant="secondary"
+          className="secondary-icon-button calendar-reset-button activity-this-year"
+          isDisabled={!isActivityYear(currentYear)} onClick={showThisYear} />
+        <CalendarNavigation dateParts={[{ type: "year", value: String(year) }]} periodKey={String(year)} copy={copy.yearNavigation}
+          onPrevious={previousYear === undefined ? undefined : () => chooseYear(previousYear)}
+          onNext={nextYear === undefined ? undefined : () => chooseYear(nextYear)} />
       </header>
       <div className="activity-overview"><strong>{copy.activitySummary(sessions)}</strong><span>{year}</span></div>
       {!futureYear && <p className="sr-only" id="activity-navigation">{copy.activityNavigation}</p>}
@@ -273,6 +284,6 @@ export function ActivityHistory({ active, activity, days, today, preferredYear, 
       <StreakCard active={active} streak={streak} longestStreak={longestStreak?.days ?? 0} earnedToday={streakEarnedToday} copy={copy.streak} />
     </div>
     <TimeTracking active={active} year={year} days={days} activity={activity} today={today} hourFormat={hourFormat}
-      cycleBreaks={cycleBreaks} maxBreakMinutes={maxBreakMinutes} copy={copy} />
+      cycleBreaks={cycleBreaks} maxBreakMinutes={maxBreakMinutes} onShowThisYear={showThisYear} copy={copy} />
   </>;
 }

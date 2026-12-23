@@ -4,8 +4,9 @@ import { Switch } from "@astryxdesign/core/Switch";
 import { Icon } from "./Icons.tsx";
 import { SelectMenu } from "./SelectMenu.tsx";
 import type { Messages } from "./i18n.ts";
-import { MAX_SAMPLE_PREVIOUS_MONTHS, MAX_SAMPLE_SESSIONS, SAMPLE_PRESETS, type SampleActivitySettings, type SamplePreset } from "./sampleActivity.ts";
-import { MAX_SAMPLE_EXAMS, SAMPLE_EXAM_COUNTS, type SampleExamSettings } from "./sampleExams.ts";
+import { EXAM_SESSIONS } from "./planning.ts";
+import { MAX_SAMPLE_PREVIOUS_MONTHS, MAX_SAMPLE_SESSIONS, SAMPLE_PRESETS, type SampleActivitySettings } from "./sampleActivity.ts";
+import { isSampleExamPlacement, MAX_SAMPLE_EXAMS, SAMPLE_EXAM_COUNTS, type SampleExamSettings } from "./sampleExams.ts";
 
 function SampleCountField({ label, count, maximum, onChange }: {
   label: string;
@@ -29,13 +30,16 @@ function SampleCountField({ label, count, maximum, onChange }: {
   </label>;
 }
 
-export function ActivityDemoPanel({ settings, onChange, examSettings, onSampleExamsChange, onRegenerateSampleExams, onPreviewOnboarding, copy }: {
+export function ActivityDemoPanel({
+  settings, onChange, examSettings, onSampleExamsChange, onRegenerateSampleExams, onPreviewOnboarding, onPreviewUpdate, copy,
+}: {
   settings: SampleActivitySettings;
   onChange: (settings: SampleActivitySettings) => void;
   examSettings: SampleExamSettings;
-  onSampleExamsChange: (enabled: boolean, preset: SamplePreset, count: number) => void;
+  onSampleExamsChange: (enabled: boolean, settings: Pick<SampleExamSettings, "preset" | "count" | "placement">) => void;
   onRegenerateSampleExams: () => SampleExamSettings;
   onPreviewOnboarding: () => void;
+  onPreviewUpdate: () => void;
   copy: Messages;
 }) {
   const labels = copy.activityDemo;
@@ -81,7 +85,7 @@ export function ActivityDemoPanel({ settings, onChange, examSettings, onSampleEx
       </div>
       <div className="settings-category">
         <Switch label={labels.examsToggle} value={examsEnabled}
-          onChange={(enabled) => onSampleExamsChange(enabled, examSettings.preset, examSettings.count)}
+          onChange={(enabled) => onSampleExamsChange(enabled, examSettings)}
           labelPosition="start" labelSpacing="spread" width="100%" aria-describedby="sample-exams-note" />
         <div className="settings-select-row activity-demo-options">
           <SelectMenu label={labels.examVolume} icon="calendar" isLabelHidden={false} value={examSettings.preset}
@@ -92,10 +96,18 @@ export function ActivityDemoPanel({ settings, onChange, examSettings, onSampleEx
             }))}
             onChange={(value) => {
               const preset = SAMPLE_PRESETS.find((option) => option === value);
-              if (preset) onSampleExamsChange(examsEnabled, preset, examSettings.count);
+              if (preset) onSampleExamsChange(examsEnabled, { ...examSettings, preset });
             }} />
           {examSettings.preset === "custom" && <SampleCountField label={labels.examCount} count={examSettings.count}
-            maximum={MAX_SAMPLE_EXAMS} onChange={(count) => onSampleExamsChange(examsEnabled, "custom", count)} />}
+            maximum={MAX_SAMPLE_EXAMS} onChange={(count) => onSampleExamsChange(examsEnabled, { ...examSettings, count })} />}
+          <SelectMenu label={labels.examSessions} icon="calendar" isLabelHidden={false} value={examSettings.placement}
+            options={[
+              { value: "byDate", label: labels.examPlacements.byDate },
+              { value: "all", label: labels.examPlacements.all },
+              ...EXAM_SESSIONS.map((value) => ({ value, label: copy.planning.sessions[value] })),
+            ]} onChange={(placement) => {
+              if (isSampleExamPlacement(placement)) onSampleExamsChange(examsEnabled, { ...examSettings, placement });
+            }} />
           <Button type="button" label={labels.regenerateExams} variant="secondary" size="sm" className="settings-secondary-action"
             icon={<Icon name="reset" width="16" height="16" />} onClick={() => setRegeneratedExamSettings(onRegenerateSampleExams())}
             isDisabled={!examsEnabled || (examSettings.preset === "custom" && examSettings.count === 0)} />
@@ -106,12 +118,20 @@ export function ActivityDemoPanel({ settings, onChange, examSettings, onSampleEx
         </p>
       </div>
       <div className="settings-category">
-        <Button type="button" label={copy.onboarding.preview} variant="secondary" size="sm" className="settings-secondary-action"
-          icon={<Icon name="book" width="16" height="16" />} aria-haspopup="dialog" aria-describedby="lab-onboarding-note"
-          onClick={(event) => {
-            event.currentTarget.focus({ preventScroll: true });
-            onPreviewOnboarding();
-          }} />
+        <div className="activity-demo-previews">
+          <Button type="button" label={copy.onboarding.preview} variant="secondary" size="sm" className="settings-secondary-action"
+            icon={<Icon name="book" width="16" height="16" />} aria-haspopup="dialog" aria-describedby="lab-onboarding-note"
+            onClick={(event) => {
+              event.currentTarget.focus({ preventScroll: true });
+              onPreviewOnboarding();
+            }} />
+          <Button type="button" label={labels.previewUpdate} variant="secondary" size="sm" className="settings-secondary-action"
+            icon={<Icon name="info" width="16" height="16" />} aria-haspopup="dialog" aria-controls="update-available"
+            onClick={(event) => {
+              event.currentTarget.focus({ preventScroll: true });
+              onPreviewUpdate();
+            }} />
+        </div>
         <p id="lab-onboarding-note" className="study-card-note">
           <Icon name="info" width="16" height="16" /><span>{copy.onboarding.previewNote}</span>
         </p>
