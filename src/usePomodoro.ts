@@ -11,13 +11,14 @@ import {
   TIMER_KEY,
 } from "./storage.ts";
 import { createTimer, DEFAULT_PREFERENCES, msToNextCountdownSecond, remainingAt, sameTimerDurations, type Mode, type Preferences } from "./timer.ts";
-import { DEFAULT_SESSION_MONTHS, type Exam, type PlanningAction, type SessionMonths } from "./planning.ts";
+import { DEFAULT_SESSION_MONTHS, type Exam, type ExamDayNotes, type PlanningAction, type SessionMonths } from "./planning.ts";
 import { newClientId, snapshotVersion, SYNC_REVISION_HEADER, SYNC_TIME_HEADER, type Action, type Snapshot } from "./protocol.ts";
 
 type Connection = "loading" | "online" | "offline";
 type PendingRequest = { path: string; body: Record<string, unknown> };
 
 const NO_EXAMS: readonly Exam[] = [];
+const NO_EXAM_DAY_NOTES: ExamDayNotes = {};
 const NO_CYCLE_BREAKS: readonly RecordedBreak[] = [];
 
 async function request(path: string, body?: Record<string, unknown>, knownVersion?: string) {
@@ -290,6 +291,7 @@ export function usePomodoro() {
     activity: snapshot?.activity ?? initialActivity,
     cycleBreaks: snapshot?.cycleBreaks ?? NO_CYCLE_BREAKS,
     exams: snapshot?.exams ?? NO_EXAMS,
+    examDayNotes: snapshot?.examDayNotes ?? NO_EXAM_DAY_NOTES,
     sessionMonths: snapshot?.sessionMonths ?? DEFAULT_SESSION_MONTHS,
     connection, busy, conflict, ready,
     controlsDisabled: !ready || connection !== "online" || busy || pending.current !== null,

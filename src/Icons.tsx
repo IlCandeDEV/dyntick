@@ -2,8 +2,8 @@ import type { SVGProps } from "react";
 
 export type IconName =
   | "timer" | "play" | "pause" | "reset" | "settings" | "sun" | "moon"
-  | "sound" | "muted" | "arrow" | "check" | "close" | "lifebuoy" | "cup" | "display"
-  | "expand" | "collapse"
+  | "sound" | "muted" | "arrow" | "check" | "close" | "slash" | "lifebuoy" | "cup" | "display"
+  | "expand" | "collapse" | "copy"
   | "book" | "spark" | "chevron" | "dashboard" | "activity" | "calendar" | "calendar-pending" | "keyboard" | "globe" | "repeat"
   | "planning" | "snow" | "waves" | "plus" | "minus" | "grip" | "pencil" | "info" | "flame" | "trophy" | "lock" | "graduation-cap" | "medal" | "scale"
   | "seed" | "germinating-seed" | "sprout" | "leafy-plant" | "flower-bud" | "flower" | "radiant-bloom";
@@ -11,6 +11,7 @@ export type IconName =
 const calendarOutline = ["M8 2v4M16 2v4M3 10h18", "M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"];
 
 const paths: Record<IconName, string[]> = {
+  copy: ["M8 16H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v2", "M10 8h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2Z"],
   globe: ["M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z", "M3 12h18M12 3c4 4 4 14 0 18-4-4-4-14 0-18Z"],
   repeat: ["m17 2 4 4-4 4M3 11V8a2 2 0 0 1 2-2h16", "m7 22-4-4 4-4M21 13v3a2 2 0 0 1-2 2H3"],
   calendar: calendarOutline,
@@ -44,6 +45,7 @@ const paths: Record<IconName, string[]> = {
   check: ["m5 12 4 4L19 6"],
   info: ["M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z", "M12 11v5m0-8h.01"],
   close: ["m6 6 12 12M18 6 6 18"],
+  slash: ["m8 18 8-12"],
   lock: ["M7 10V7a5 5 0 0 1 10 0v3M6 10h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2ZM12 14v3"],
   lifebuoy: ["M20.4 12a8.4 8.4 0 1 1-16.8 0 8.4 8.4 0 0 1 16.8 0ZM16.1 12a4.1 4.1 0 1 1-8.2 0 4.1 4.1 0 0 1 8.2 0Z"],
   display: ["M3 5h18v12H3z", "M12 17v4m-4 0h8"],

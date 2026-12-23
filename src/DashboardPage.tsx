@@ -1,12 +1,11 @@
 import { memo, useMemo, type ReactNode } from "react";
 import { interpolate } from "./chart.ts";
-import type { ExamEditorOptions } from "./ExamEditor.tsx";
-import { ExamRoadmap } from "./ExamRoadmap.tsx";
+import { ExamRoadmap, type ExamRoadmapProps } from "./ExamRoadmap.tsx";
 import { ExamHistory } from "./ExamHistory.tsx";
 import { GradeTrendCard } from "./GradeTrendCard.tsx";
 import { Icon } from "./Icons.tsx";
 import type { Messages } from "./i18n.ts";
-import { examProgress, formatGradeAverage, type Exam, type GradeAverage } from "./planning.ts";
+import { examProgress, formatGradeAverage, type GradeAverage } from "./planning.ts";
 import { useAnimatedValue } from "./useAnimatedValue.ts";
 
 type AcademicTotals = Pick<ReturnType<typeof examProgress>, "completed" | "averages" | "weightedAverages" | "graduationBase">;
@@ -69,18 +68,18 @@ function AcademicOverview({ totals, active, copy, showGraduationBase }: {
   </section>;
 }
 
-export const DashboardPage = memo(function DashboardPage({ exams, active, children, showGraduationBase, ...editorOptions }: ExamEditorOptions & {
-  exams: readonly Exam[]; active: boolean; children?: ReactNode; showGraduationBase: boolean;
+export const DashboardPage = memo(function DashboardPage({ exams, active, children, showGraduationBase, ...roadmapOptions }: ExamRoadmapProps & {
+  children?: ReactNode; showGraduationBase: boolean;
 }) {
-  const copy = editorOptions.messages;
-  const trendSystem = editorOptions.gradeSystem;
+  const copy = roadmapOptions.messages;
+  const trendSystem = roadmapOptions.gradeSystem;
   const progress = useMemo(() => examProgress(exams, trendSystem), [exams, trendSystem]);
   return <div className="dashboard-page">
     {children}
     <AcademicOverview totals={progress} active={active} copy={copy} showGraduationBase={showGraduationBase} />
-    <ExamRoadmap exams={exams} active={active} {...editorOptions} />
+    <ExamRoadmap exams={exams} active={active} {...roadmapOptions} />
     <GradeTrendCard key={trendSystem} active={active} points={progress.gradeTrend} system={trendSystem}
-      dateFormat={editorOptions.dateFormat} messages={copy} />
-    <ExamHistory exams={exams} active={active} today={editorOptions.today} dateFormat={editorOptions.dateFormat} messages={copy} />
+      dateFormat={roadmapOptions.dateFormat} messages={copy} />
+    <ExamHistory exams={exams} active={active} today={roadmapOptions.today} dateFormat={roadmapOptions.dateFormat} messages={copy} />
   </div>;
 });
