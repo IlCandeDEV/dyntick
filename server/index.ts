@@ -7,6 +7,7 @@ if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error("PO
 const app = createApplication({
   databasePath: process.env.DATABASE_PATH ?? "/data/dyntick.sqlite",
   staticDirectory: process.env.STATIC_DIRECTORY ?? join(import.meta.dir, "site"),
+  releaseVersion: process.env.DYNTICK_VERSION,
 });
 const server = Bun.serve({
   hostname: "0.0.0.0", port, fetch: app.fetch, maxRequestBodySize: 2 * 1024 * 1024,

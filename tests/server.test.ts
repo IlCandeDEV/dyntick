@@ -7,18 +7,19 @@ import { join } from "node:path";
 import { createApplication, type ApplicationOptions } from "../server/app.ts";
 import { createTimer, DEFAULT_PREFERENCES, MAX_DISPLAY_NAME_LENGTH, pauseTimer, startTimer } from "../src/timer.ts";
 import { snapshotVersion, SYNC_REVISION_HEADER, SYNC_TIME_HEADER, type Snapshot } from "../src/protocol.ts";
-import { academicYearAt, DEFAULT_SESSION_MONTHS, formatExamDate, MAX_EXAM_CREDITS, MAX_EXAM_GRADE_LENGTH, MAX_EXAM_NAME_LENGTH, parseExamDate } from "../src/planning.ts";
+import { academicYearAt, DEFAULT_SESSION_MONTHS, formatExamDate, MAX_EXAM_CREDITS, MAX_EXAM_DAY_NOTE_LENGTH,
+  MAX_EXAM_GRADE_LENGTH, MAX_EXAM_NAME_LENGTH, parseExamDate } from "../src/planning.ts";
 
 const origin = "http://dyntick.test:8080";
 const start = 1_800_000_000_000;
 const cleanup: (() => void)[] = [];
 afterEach(() => { while (cleanup.length) cleanup.pop()!(); });
 
-function fixture(fetchRelease?: ApplicationOptions["fetchRelease"]) {
+function fixture(fetchRelease?: ApplicationOptions["fetchRelease"], releaseVersion?: string) {
   const directory = mkdtempSync(join(tmpdir(), "dyntick-api-"));
   cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
   let now = start;
-  const options = { databasePath: join(directory, "dyntick.sqlite"), now: () => now, fetchRelease };
+  const options = { databasePath: join(directory, "dyntick.sqlite"), now: () => now, fetchRelease, releaseVersion };
   let app = createApplication(options);
   cleanup.push(() => app.close());
   let nextId = 0;
@@ -90,6 +91,21 @@ test("the release check ignores invalid tags and accepts stable releases with no
   body = "  ";
   deepEqual(await (await f.request("/api/latest-release")).json(), { version: "2.0.1", tag, notes: null });
   equal((await f.state()).revision, 0);
+});
+
+test("the installed release notes follow the bundled build version", async () => {
+  const requested: string[] = [];
+  const f = fixture((url) => {
+    requested.push(url);
+    return Promise.resolve(Response.json({ tag_name: "4.2.0", body: "- Notes for this build." }));
+  }, "4.2.0");
+  const endpoint = "/api/installed-release";
+  equal((await f.request(endpoint, { method: "POST" })).status, 405);
+  deepEqual(await (await f.request(`${endpoint}?version=9.0.0`)).json(), {
+    version: "4.2.0", tag: "4.2.0", notes: "- Notes for this build.",
+  });
+  await f.request(endpoint);
+  deepEqual(requested, ["https://api.github.com/repos/IlCandeDEV/dyntick/releases/tags/4.2.0"]);
 });
 
 test("a new SQLite instance starts with English defaults and a stable server identity", async () => {
@@ -634,9 +650,14 @@ test("recorded results survive reopening and request replay without duplicating 
   }]);
   await f.apply({ type: "exam.delete", id: exam.id });
   deepEqual((await f.apply({ type: "exam.create", exam })).exams, [{ ...exam, grade: null, completed: false }]);
-  const withoutGrade = await f.apply({
+  const ungradedPass = {
     type: "exam.create", exam: { ...exam, id: "no-grade", examDate: null }, result: { id: "no-grade-result", date: exam.examDate, grade: null },
-  });
+  };
+  for (const grade of [undefined, "", "  "]) {
+    const response = await f.action({ ...ungradedPass, result: { ...ungradedPass.result, grade } });
+    equal(response.status, 400, "A new result needs a grade or an explicit null");
+  }
+  const withoutGrade = await f.apply(ungradedPass);
   deepEqual(withoutGrade.exams[1], {
     ...exam, id: "no-grade", examDate: null, grade: null, completed: true,
     attempts: [{ id: "no-grade-result", date: exam.examDate, grade: null, outcome: "passed" }],
@@ -919,6 +940,48 @@ test("restoring preferences commits every exam period together", async () => {
   equal((await retry.json() as Snapshot).revision, saved.revision);
   f.reopen();
   deepEqual((await f.state()).sessionMonths, DEFAULT_SESSION_MONTHS);
+});
+
+test("an existing installation gains day notes without changing its exams or timer", async () => {
+  const f = fixture();
+  const before = await f.apply({ type: "exam.create", exam: { id: "existing-exam", name: "History", academicYear: 2026, session: "winter" } });
+  const legacy = new Database(join(f.directory, "dyntick.sqlite"));
+  legacy.exec("DROP TABLE exam_day_notes; PRAGMA user_version = 18;");
+  legacy.close();
+  f.reopen();
+  deepEqual(await f.state(), before);
+});
+
+test("day notes persist by date, synchronize by revision, and can be cleared", async () => {
+  const f = fixture();
+  const date = "2028-02-29";
+  const next = "2028-03-01";
+  const exam = { id: "calendar-exam", name: "History", academicYear: 2027, session: "winter", examDate: date };
+  const before = await f.apply({ type: "exam.create", exam });
+  const text = "Bring the notes\nReview chapter 3";
+  const write = { type: "agenda.note", date, text };
+  const first = await f.action(write, before.revision, "note-write");
+  equal(first.status, 200);
+  const saved = await first.json() as Snapshot;
+  deepEqual(saved.examDayNotes, { [date]: text });
+  equal(saved.revision, before.revision + 1);
+  const retry = await f.action(write, before.revision, "note-write");
+  equal(retry.status, 200);
+  equal((await retry.json() as Snapshot).revision, saved.revision);
+  equal((await f.action({ ...write, text: "Outdated edit" }, before.revision)).status, 409);
+  for (const invalid of [{ ...write, date: "2027-02-29" }, { ...write, text: 10 },
+    { ...write, text: "a".repeat(MAX_EXAM_DAY_NOTE_LENGTH + 1) }]) {
+    equal((await f.action(invalid)).status, 400);
+  }
+  await f.apply({ type: "exam.update", id: exam.id, patch: { examDate: next } });
+  await f.apply({ type: "agenda.note", date: next, text: "New exam date" });
+  const updatedText = `${text}\nBring identification`;
+  await f.apply({ ...write, text: updatedText });
+  f.reopen();
+  deepEqual((await f.state()).examDayNotes, { [date]: updatedText, [next]: "New exam date" });
+  const cleared = await f.apply({ ...write, text: "  " });
+  deepEqual(cleared.examDayNotes, { [next]: "New exam date" });
+  equal(cleared.exams[0].examDate, next);
 });
 
 test("concurrent devices cannot overwrite a newer revision", async () => {

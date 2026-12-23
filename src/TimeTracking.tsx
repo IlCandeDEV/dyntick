@@ -1,11 +1,12 @@
 import { memo, useCallback, useEffect, useMemo, useState, type CSSProperties, type PointerEvent } from "react";
+import { Button } from "@astryxdesign/core/Button";
 import { focusAveragePath, monthlyFocus, monthlyFocusTimeline, type ActivityDay, type StudyActivity, type StudyTimeRange } from "./activity.ts";
 import { interpolateFocusChart, type FocusChartValues } from "./chart.ts";
 import { ChartPointerTooltip, type ChartPointer } from "./ChartPointerTooltip.tsx";
 import type { Messages } from "./i18n.ts";
 import { FocusHours, type FocusBlockDetails } from "./FocusHours.tsx";
-import { SelectMenu } from "./SelectMenu.tsx";
-import type { HourFormat } from "./timer.ts";
+import { CalendarNavigation } from "./CalendarNavigation.tsx";
+import { isActivityYear, type HourFormat } from "./timer.ts";
 import { useAnimatedValue } from "./useAnimatedValue.ts";
 import { useTrendStroke } from "./useTrendStroke.ts";
 
@@ -17,7 +18,7 @@ type ChartHover = ChartPointer & {
   exitingBlock?: FocusBlockDetails;
 };
 
-export const TimeTracking = memo(function TimeTracking({ active, days, activity, today, year, hourFormat, cycleBreaks, maxBreakMinutes, copy }: {
+export const TimeTracking = memo(function TimeTracking({ active, days, activity, today, year, hourFormat, cycleBreaks, maxBreakMinutes, onShowThisYear, copy }: {
   active: boolean;
   days: Record<string, ActivityDay>;
   activity: StudyActivity;
@@ -26,6 +27,7 @@ export const TimeTracking = memo(function TimeTracking({ active, days, activity,
   hourFormat: HourFormat;
   cycleBreaks: readonly StudyTimeRange[];
   maxBreakMinutes: number;
+  onShowThisYear: () => void;
   copy: Messages;
 }) {
   const [monthChoice, setMonthChoice] = useState<{ year: number; month: number | null }>({ year, month: null });
@@ -42,11 +44,10 @@ export const TimeTracking = memo(function TimeTracking({ active, days, activity,
   const hoveredDay = hover?.day ?? null;
   const selected = selection?.month === monthKey ? Math.min(selection.day, minutes.length) : minutes.length;
   const highlighted = hoveredDay ?? selected;
-  const monthOptions = useMemo(() => {
-    const format = new Intl.DateTimeFormat(copy.locale, { month: "long" });
-    return Array.from({ length: 12 }, (_, index) => ({ value: String(index + 1), label: format.format(new Date(year, index, 1, 12)) }));
-  }, [copy.locale, year]);
-  const dayFormat = useMemo(() => new Intl.DateTimeFormat(copy.locale, { day: "numeric", month: "short" }), [copy.locale]);
+  const { monthFormat, dayFormat } = useMemo(() => ({
+    monthFormat: new Intl.DateTimeFormat(copy.locale, { month: "long" }),
+    dayFormat: new Intl.DateTimeFormat(copy.locale, { day: "numeric", month: "short" }),
+  }), [copy.locale]);
   const { numberFormat, axisFormat } = useMemo(() => ({
     numberFormat: new Intl.NumberFormat(copy.locale, { maximumFractionDigits: 1 }),
     axisFormat: new Intl.NumberFormat(copy.locale, { maximumFractionDigits: 0 }),
@@ -69,6 +70,18 @@ export const TimeTracking = memo(function TimeTracking({ active, days, activity,
   const hoverBlock = hover?.block;
   const blockDetails = hoverBlock ?? hover?.exitingBlock;
   const clearHover = useCallback(() => setHover(null), []);
+  const moveMonth = (offset: -1 | 1) => {
+    clearHover();
+    setMonthChoice((choice) => {
+      const previousMonth = choice.year === year ? choice.month ?? month : month;
+      return { year, month: Math.min(12, Math.max(1, previousMonth + offset)) };
+    });
+  };
+  const showThisMonth = () => {
+    clearHover();
+    if (year !== currentYear) onShowThisYear();
+    setMonthChoice({ year: currentYear, month: null });
+  };
 
   useEffect(() => {
     if (hoverState && (!active || hoverState.month !== monthKey)) clearHover();
@@ -98,12 +111,12 @@ export const TimeTracking = memo(function TimeTracking({ active, days, activity,
       } as CSSProperties}>
       <header className="time-tracking-heading">
         <h2 id="time-tracking-title">{chartCopy.title}</h2>
-        <SelectMenu label={chartCopy.month} icon="calendar" className="tracking-month-picker" value={String(month)}
-          options={monthOptions} onChange={(value) => {
-            if (value === null) return;
-            clearHover();
-            setMonthChoice({ year, month: Number(value) });
-          }} />
+        <Button type="button" label={copy.monthNavigation.current} variant="secondary"
+          className="secondary-icon-button calendar-reset-button"
+          isDisabled={!isActivityYear(currentYear)} onClick={showThisMonth} />
+        <CalendarNavigation dateParts={monthFormat.formatToParts(first)} periodKey={monthKey} copy={copy.monthNavigation}
+          onPrevious={month > 1 ? () => moveMonth(-1) : undefined}
+          onNext={month < 12 ? () => moveMonth(1) : undefined} />
       </header>
       {minutes.length > 0 && <p className="sr-only" id="time-tracking-navigation">{chartCopy.navigation}</p>}
       <div className="time-tracking-plot">

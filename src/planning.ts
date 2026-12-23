@@ -13,6 +13,8 @@ export const DEFAULT_SESSION_MONTHS: Readonly<SessionMonths> = { winter: [1, 2],
 export const MAX_EXAM_NAME_LENGTH = 80;
 export const MAX_EXAM_CREDITS = 100;
 export const MAX_EXAM_GRADE_LENGTH = 24;
+export const MAX_EXAM_DAY_NOTE_LENGTH = 2000;
+export type ExamDayNotes = Readonly<Record<string, string>>;
 export const FIRST_ACADEMIC_YEAR = 2025;
 export const CREDIT_SYSTEMS = ["CFU", "ECTS", "CATS", "US"] as const;
 export type CreditSystem = typeof CREDIT_SYSTEMS[number];
@@ -23,7 +25,6 @@ const POINT_GRADE_MAXIMUM = { outOf30: 30, outOf15: 15 } as const;
 type PointGradeSystem = keyof typeof POINT_GRADE_MAXIMUM;
 
 export const LETTER_GRADES = ["F", "E", "D", "C", "B", "A"].flatMap((letter) => [`${letter}-`, letter, `${letter}+`]);
-export const NO_GRADE_POSITION = -1;
 export const GRADE_RANGE_MAXIMUM = { ...POINT_GRADE_MAXIMUM, letter: LETTER_GRADES.length - 1, percentage: 100 } as const;
 
 export const DATE_FORMATS = ["dmy", "mdy", "ymd"] as const;
@@ -84,12 +85,11 @@ export function parseExamGrade(input: string, system: GradeSystem): string | nul
 
 export function examGradeRange(system: GradeRangeSystem, grade: string | null | undefined) {
   const max = GRADE_RANGE_MAXIMUM[system];
-  const position = grade ? system === "letter" ? LETTER_GRADES.indexOf(grade) : Math.round(Number.parseFloat(grade)) : NO_GRADE_POSITION;
-  return { system, max, position };
+  const position = system === "letter" ? LETTER_GRADES.indexOf(grade ?? "") : Math.round(Number.parseFloat(grade ?? ""));
+  return { system, max, position: position >= 0 && position <= max ? position : null };
 }
 
 export function examGradeFromPosition(system: GradeRangeSystem, position: number): string {
-  if (position === NO_GRADE_POSITION) return "";
   if (isPointGradeSystem(system)) return `${position}/${POINT_GRADE_MAXIMUM[system]}`;
   return system === "letter" ? LETTER_GRADES[position] ?? "" : String(position);
 }
@@ -360,7 +360,7 @@ export type ExamAction =
   | { type: "exam.delete"; id: string };
 
 export type SessionMonthsAction = { type: "session.months"; session: ExamSession; months: readonly ExamMonth[] };
-export type PlanningAction = ExamAction | SessionMonthsAction;
+export type PlanningAction = ExamAction | SessionMonthsAction | { type: "agenda.note"; date: string; text: string };
 
 export function isExamSession(value: unknown): value is ExamSession {
   return EXAM_SESSIONS.some((session) => session === value);

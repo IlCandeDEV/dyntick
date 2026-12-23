@@ -8,6 +8,7 @@ import { LanguagePicker } from "./LanguagePicker.tsx";
 import { motion } from "./motion.ts";
 import { desktopNotificationPermission, previewDesktopNotification, requestDesktopNotificationPermission } from "./notifications.ts";
 import { RangeSlider } from "./RangeSlider.tsx";
+import { RollingDigit } from "./RollingDigit.tsx";
 import { SelectMenu } from "./SelectMenu.tsx";
 import { useSwitchFeedback } from "./useSwitchFeedback.ts";
 import { isWeekStart, WEEK_STARTS } from "./week.ts";
@@ -324,6 +325,7 @@ export const SettingsPage = memo(function SettingsPage({ preferences, activityYe
               <label className="field settings-display-name">
                 <span>{copy.displayNameLabel}</span>
                 <input type="text" name="displayName" key={preferences.displayName} defaultValue={preferences.displayName}
+                  placeholder={copy.displayNamePlaceholder}
                   maxLength={MAX_DISPLAY_NAME_LENGTH} autoComplete="nickname" autoCapitalize="sentences" disabled={disabled}
                   onBlur={(event) => commitInput(event.currentTarget)} />
               </label>
@@ -335,7 +337,13 @@ export const SettingsPage = memo(function SettingsPage({ preferences, activityYe
               }}
                 labelPosition="start" labelSpacing="spread" width="100%" />
               <div className="field settings-click-volume" {...clickSoundFeedback.lockedControlProps(!clickSound)}>
-                <span>{copy.clickVolumeLabel}</span>
+                <div className="settings-click-volume-heading">
+                  <span>{copy.clickVolumeLabel}</span>
+                  <strong className="settings-click-volume-value" aria-hidden="true">
+                    {String(clickVolume).split("").map((digit, index, digits) => <RollingDigit key={digits.length - index} digit={digit} />)}
+                    <span>%</span>
+                  </strong>
+                </div>
                 <RangeSlider label={copy.clickVolumeLabel} min={0} max={100} step={5} value={clickVolume}
                   disabled={!clickSound} format={(value) => `${value}%`} onChange={onClickVolumeChange} />
               </div>
@@ -346,11 +354,7 @@ export const SettingsPage = memo(function SettingsPage({ preferences, activityYe
             <div className="settings-pomodoro-fields">
               <fieldset className="settings-fieldset" disabled={disabled}>
                 <legend>{copy.durationLegend}</legend>
-                <div ref={proportionFeedback.ref} className="duration-proportions-setting">
-                  <Switch label={copy.keepTimeProportion} value={durationProportions !== null} onChange={changeDurationProportions}
-                    labelPosition="start" labelSpacing="spread" width="100%" aria-describedby="timer-proportion-hint" />
-                </div>
-                <div className="duration-fields">
+                <div className="settings-select-row duration-fields">
                   {([
                     ["focusMinutes", copy.modeLabels.focus],
                     ["shortBreakMinutes", copy.modeLabels.shortBreak],
@@ -376,37 +380,42 @@ export const SettingsPage = memo(function SettingsPage({ preferences, activityYe
                       </div>
                     );
                   })}
+                  <div>
+                    <label className="field interval-field">
+                      <span>{copy.longBreakEvery}</span>
+                      <span className="number-field">
+                        <input type="number" name="longBreakInterval" min="1" max={MAX_CYCLE_SESSIONS} step="1" required
+                          key={preferences.longBreakInterval} defaultValue={preferences.longBreakInterval} inputMode="numeric"
+                          onBlur={(event) => commitInput(event.currentTarget)}
+                          aria-invalid={invalidNumber === "longBreakInterval" || undefined} aria-describedby={numberErrorId("longBreakInterval")} />
+                        <span aria-hidden="true">{copy.sessionsUnit}</span>
+                      </span>
+                    </label>
+                    {numberError("longBreakInterval", MAX_CYCLE_SESSIONS)}
+                  </div>
                 </div>
-                <label className="field interval-field">
-                  <span>{copy.longBreakEvery}</span>
-                  <span className="number-field">
-                    <input type="number" name="longBreakInterval" min="1" max={MAX_CYCLE_SESSIONS} step="1" required
-                      key={preferences.longBreakInterval} defaultValue={preferences.longBreakInterval} inputMode="numeric"
-                      onBlur={(event) => commitInput(event.currentTarget)}
-                      aria-invalid={invalidNumber === "longBreakInterval" || undefined} aria-describedby={numberErrorId("longBreakInterval")} />
-                    <span aria-hidden="true">{copy.sessionsUnit}</span>
-                  </span>
-                </label>
-                {numberError("longBreakInterval", MAX_CYCLE_SESSIONS)}
+                <div ref={proportionFeedback.ref} className="duration-proportions-setting">
+                  <Switch label={copy.keepTimeProportion} value={durationProportions !== null} onChange={changeDurationProportions}
+                    labelPosition="start" labelSpacing="spread" width="100%" aria-describedby="timer-proportion-hint" />
+                </div>
                 <p className="study-card-note duration-note">
                   <Icon name="info" width="16" height="16" />
                   <span>{copy.durationHint} <span id="timer-proportion-hint">{copy.keepTimeProportionHint}</span></span>
                 </p>
-                <div className="timer-autostart">
-                  <Switch label={copy.autoStartBreaks} value={autoStartBreaks} onChange={(value) => {
-                    enqueue({ autoStartBreaks: value });
-
-                  }} labelPosition="start" labelSpacing="spread" width="100%" aria-describedby="timer-autostart-alerts" />
-                  <Switch label={copy.autoStartFocus} value={autoStartFocus} onChange={(value) => {
-                    enqueue({ autoStartFocus: value });
-
-                  }} labelPosition="start" labelSpacing="spread" width="100%" aria-describedby="timer-autostart-alerts" />
-                </div>
-                <p className="study-card-note" id="timer-autostart-alerts">
-                  <Icon name="info" width="16" height="16" /><span>{copy.autoStartAlerts}</span>
-                </p>
               </fieldset>
-              <div className="settings-pomodoro-alerts">
+              <div className="settings-pomodoro-options">
+                <fieldset className="settings-fieldset" disabled={disabled}>
+                  <legend>{copy.autoStartLegend}</legend>
+                  <div className="timer-autostart">
+                    <Switch label={copy.autoStartBreaks} value={autoStartBreaks} onChange={(value) => enqueue({ autoStartBreaks: value })}
+                      labelPosition="start" labelSpacing="spread" width="100%" aria-describedby="timer-autostart-alerts" />
+                    <Switch label={copy.autoStartFocus} value={autoStartFocus} onChange={(value) => enqueue({ autoStartFocus: value })}
+                      labelPosition="start" labelSpacing="spread" width="100%" aria-describedby="timer-autostart-alerts" />
+                  </div>
+                  <p className="study-card-note" id="timer-autostart-alerts">
+                    <Icon name="info" width="16" height="16" /><span>{copy.autoStartAlerts}</span>
+                  </p>
+                </fieldset>
                 <div {...clickSoundFeedback.lockedControlProps(!clickSound)}>
                   <fieldset className="settings-fieldset" disabled={soundControlsDisabled}>
                     <legend>{copy.soundLegend}</legend>
@@ -543,16 +552,11 @@ export const SettingsPage = memo(function SettingsPage({ preferences, activityYe
             </section>
           </section>
           <footer className="settings-footer">
-            <div className="settings-footer-actions">
-              <HoldActionButton label={copy.holdToRestoreDefaults} className="settings-secondary-action"
-                onHold={restoreDefaults} disabled={disabled || saving || !active || monthSession !== null} />
-              <HoldActionButton label={copy.restartTutorial} className="settings-secondary-action"
-                onHold={onRestartTour} disabled={!active || monthSession !== null} />
-            </div>
             <div className="settings-save-feedback" data-saving={saving} role="status" aria-atomic="true">
-              {feedbackState === "idle" ? <p className="study-card-note settings-autosave-note">
+              <p className="study-card-note settings-autosave-note" aria-hidden={feedbackState !== "idle" || undefined}>
                 <Icon name="info" width="16" height="16" /><span>{copy.preferencesAutoSave}</span>
-              </p> : saveMessage && <span className="settings-save-message" data-state={feedbackState}
+              </p>
+              {saveMessage && <span className="settings-save-message" data-state={feedbackState}
                 data-fading={confirmation?.fading} key={confirmation?.savedAt ?? feedbackState}>
                 <span className="settings-save-symbol" aria-hidden="true">
                   {saving ? <span className="settings-save-spinner" />
@@ -560,6 +564,12 @@ export const SettingsPage = memo(function SettingsPage({ preferences, activityYe
                 </span>
                 <span>{saveMessage}</span>
               </span>}
+            </div>
+            <div className="settings-footer-actions">
+              <HoldActionButton label={copy.holdToRestoreDefaults} className="settings-secondary-action"
+                onHold={restoreDefaults} disabled={disabled || saving || !active || monthSession !== null} />
+              <HoldActionButton label={copy.restartTutorial} className="settings-secondary-action"
+                onHold={onRestartTour} disabled={!active || monthSession !== null} />
             </div>
           </footer>
         </form>
