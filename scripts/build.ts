@@ -1,10 +1,12 @@
 import { build } from "vite";
+import packageInfo from "../package.json";
 
 await build();
 const server = await Bun.build({
   entrypoints: ["server/index.ts"],
   target: "bun",
   format: "esm",
+  define: { "process.env.DYNTICK_VERSION": JSON.stringify(process.env.DYNTICK_VERSION ?? packageInfo.version) },
   minify: true,
   sourcemap: "none",
   outdir: "build",

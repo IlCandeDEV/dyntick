@@ -39,7 +39,7 @@ export class StudyDatabase {
       this.db.exec("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
       this.db.transaction(() => {
         const version = this.db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version;
-        if (version > 18) throw new Error("This database needs a newer version of Dyntick.");
+        if (version > 19) throw new Error("This database needs a newer version of Dyntick.");
         // Version 2 had a 12-credit CHECK constraint that SQLite cannot widen in place.
         if (version === 2) this.db.exec("ALTER TABLE exams RENAME TO exams_v2;");
         this.db.exec(`
@@ -177,6 +177,15 @@ export class StudyDatabase {
             PRAGMA user_version = 18;
           `);
         }
+        if (version < 19) {
+          this.db.exec(`
+            CREATE TABLE IF NOT EXISTS exam_day_notes (
+              date TEXT PRIMARY KEY NOT NULL,
+              text TEXT NOT NULL
+            );
+            PRAGMA user_version = 19;
+          `);
+        }
         this.db.query("INSERT OR IGNORE INTO study_state (id, instance_id, preferences, timer) VALUES (1, ?, ?, ?)")
           .run(crypto.randomUUID(), JSON.stringify(DEFAULT_PREFERENCES), JSON.stringify(createTimer(DEFAULT_PREFERENCES)));
       }).immediate();
@@ -235,11 +244,13 @@ export class StudyDatabase {
     for (const { session, months } of this.db.query<SessionMonthsRow, []>("SELECT session, months FROM session_months").all()) {
       sessionMonths[session] = JSON.parse(months) as ExamMonth[];
     }
+    const noteRows = this.db.query<{ date: string; text: string }, []>("SELECT date, text FROM exam_day_notes").all();
     return { schemaVersion: 2, instanceId: row.instance_id, revision: row.revision,
       initialized: row.initialized === 1, serverNow: timestamp,
       preferences: this.preferences(row), timer: JSON.parse(row.timer), activity: this.activity(),
       cycleBreaks: this.db.query<RecordedBreak, []>("SELECT start_at AS startAt, end_at AS endAt, mode FROM cycle_breaks ORDER BY completion_id").all(),
       exams: this.exams(),
+      examDayNotes: Object.fromEntries(noteRows.map(({ date, text }) => [date, text])),
       sessionMonths };
   }
 
@@ -349,6 +360,14 @@ export class StudyDatabase {
       }
       case "exam.delete":
         return this.db.query("DELETE FROM exams WHERE id = ?").run(action.id).changes > 0;
+      case "agenda.note":
+        if (action.text) {
+          this.db.query(`INSERT INTO exam_day_notes (date, text) VALUES (?, ?)
+            ON CONFLICT(date) DO UPDATE SET text = excluded.text`).run(action.date, action.text);
+        } else {
+          this.db.query("DELETE FROM exam_day_notes WHERE date = ?").run(action.date);
+        }
+        return true;
       case "session.months":
         this.saveSessionMonths(action.session, action.months);
         return true;
@@ -364,7 +383,7 @@ export class StudyDatabase {
       if (this.duplicate(requestId, fingerprint)) return { state: this.snapshot(timestamp, row) };
       if (row.revision !== revision) return { conflict: this.snapshot(timestamp, row) };
       if (action.type === "exam.create" || action.type === "exam.update" || action.type === "exam.reorder" ||
-        action.type === "exam.delete" || action.type === "session.months") {
+        action.type === "exam.delete" || action.type === "session.months" || action.type === "agenda.note") {
         if (!this.changePlanning(action)) return { conflict: this.snapshot(timestamp) };
         this.db.query("UPDATE study_state SET revision = revision + 1 WHERE id = 1").run();
         this.remember(requestId, fingerprint);

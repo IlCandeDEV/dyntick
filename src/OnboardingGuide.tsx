@@ -6,7 +6,7 @@ import type { Messages } from "./i18n.ts";
 
 const INSTRUCTION_ID = "onboarding-guide-instruction";
 const ACTIVITY_DAY = "button.activity-cell";
-const ACTIVITY_YEAR = ".activity-year [role='combobox']";
+const ACTIVITY_YEAR = ".activity-heading .calendar-navigation button:not(:disabled), .activity-this-year:not(:disabled)";
 export const SETTINGS_TOUR_STEPS = ["planningYear", "creditSystem", "gradeSystem", "examPeriods"] as const;
 type SettingsTourStep = typeof SETTINGS_TOUR_STEPS[number];
 export type OnboardingStep = OnboardingPage | SettingsTourStep;
