@@ -3,24 +3,140 @@ import { deepEqual, equal, notEqual, ok } from "node:assert/strict";
 import {
   acceptsExamGradeInput, examGradeBadge, examGradeFromPosition, examGradeRange, EXAM_SESSIONS, examWorkload, examWorkloadLimits,
   adjacentExamMonth, DEFAULT_SESSION_MONTHS, examCalendarWeeks, examProgress, examRoadmap, examSessionForDate, examZonesForYear, formatGradeAverage,
-  GRADE_SYSTEMS, isExamDate, nextUpcomingExam, NO_GRADE_POSITION, parseExamGrade, planningAcademicYears, reorderExams, type Exam,
+  examDestination, examHistory, examResultOutcome, GRADE_SYSTEMS, isExamDate, nextUpcomingExam, parseExamGrade,
+  planningAcademicYears, recordExamResult, reorderExams, type Exam, type ExamAttempt, type ExamZone,
 } from "../src/planning.ts";
+import { examTimeline } from "../src/examTimeline.ts";
 import { applySampleExamAction, createSampleExams, sampleExamCount, sampleExamsForGradeSystem, type SampleExamSettings } from "../src/sampleExams.ts";
 
 const exam = (name: string, fields: Partial<Exam> = {}): Exam => ({
   id: name, name, academicYear: 2026, session: "winter", credits: 0, examDate: null, completed: false, grade: null, ...fields,
 });
 
-test("reordering moves only exams in the same section and academic year", () => {
+test("the 30-point scale distinguishes a missing grade, zero, and the pass boundary", () => {
+  const scheduled = exam("Statistics");
+  const date = "2027-01-15";
+  for (const [grade, outcome] of [[null, "passed"], ["0/30", "notPassed"], ["17/30", "notPassed"],
+    ["18/30", "passed"], ["30L", "passed"], ["8/15", "passed"]] as const) {
+    const saved = recordExamResult(scheduled, { id: "attempt", date, grade });
+    ok(saved);
+    equal(examResultOutcome(grade), outcome);
+    equal(saved.completed, outcome === "passed");
+    equal(saved.grade, outcome === "passed" ? grade : null);
+    equal(saved.examDate, null, "Recording an undated result preserves the calendar");
+  }
+});
+
+test("failed grades preserve earlier attempts without counting towards completed exams", () => {
+  const scheduled = exam("Statistics", { credits: 9, examDate: "2027-01-15" });
+  const first = { id: "first", date: "2027-01-15", grade: "17/30" };
+  const failed = recordExamResult(scheduled, first);
+  ok(failed);
+  equal(failed.examDate, null);
+  equal(examDestination(failed), "retake");
+  equal(examProgress([failed]).completed, 0);
+  equal(recordExamResult(failed, first), null);
+  equal(recordExamResult(failed, { ...first, id: "backdated", date: "2027-01-14" }), null);
+
+  const rescheduled = { ...failed, examDate: "2027-02-20", session: "winter" as const };
+  equal(examDestination(rescheduled), "retake");
+  const zones = examZonesForYear([rescheduled], 2026, "2027-02-19");
+  deepEqual(zones.retake.exams, [rescheduled]);
+  deepEqual(zones.winter.exams, []);
+  deepEqual(examRoadmap([rescheduled]).get("2027-02")?.get("2027-02-20"), [rescheduled]);
+  equal(nextUpcomingExam([rescheduled], "2027-02-19")?.name, rescheduled.name);
+  const last = { id: "last", date: "2027-02-20", grade: "18/30" };
+  const passed = recordExamResult(rescheduled, last);
+  ok(passed);
+  deepEqual(examHistory(passed), [{ ...first, outcome: "notPassed" }, { ...last, outcome: "passed" }]);
+  equal(passed.id, scheduled.id);
+  equal(passed.credits, 9);
+  equal(passed.grade, "18/30");
+  equal(examDestination(passed), "completed");
+  equal(examProgress([passed]).completed, 1);
+  const corrected = recordExamResult(passed, { ...last, id: "correction", grade: "16/30" });
+  ok(corrected);
+  equal(examDestination(corrected), "retake");
+  deepEqual(examHistory(corrected), [{ ...first, outcome: "notPassed" }, { ...last, grade: "16/30", outcome: "notPassed" }]);
+});
+
+test("the horizontal timeline contains every exam, with independent forks and merges", () => {
+  const attempt = (id: string, day: string, outcome: ExamAttempt["outcome"]): ExamAttempt =>
+    ({ id, date: `2027-01-${day}`, outcome, grade: null });
+  const statistics = exam("Statistics", { completed: true, attempts: [
+    attempt("s1", "01", "notPassed"), attempt("s2", "03", "notPassed"), attempt("s3", "03", "passed"),
+  ] });
+  const design = exam("Design", { attempts: [attempt("d1", "02", "notPassed")] });
+  const history = exam("History", { completed: true, examDate: "2027-01-02" });
+  const literature = exam("Literature", { completed: true, grade: "27/30" });
+  const chemistry = exam("Chemistry", { examDate: "2027-01-17", attempts: [attempt("c1", "04", "notPassed")] });
+  const economics = exam("Economics", { examDate: "2027-01-21" });
+  const portfolio = exam("Portfolio");
+  const { points, branches, laneCount } = examTimeline([statistics, design, history, literature, chemistry, economics, portfolio]);
+  equal(laneCount, 3);
+  deepEqual(points.map(({ exam, phase, lane }) => [exam.id, phase, lane]), [
+    ["Statistics", "fork", 1], ["Design", "fork", 2], ["History", "main", 0], ["Statistics", "branch", 1],
+    ["Statistics", "retake-passed", 1], ["Chemistry", "fork", 1], ["Chemistry", "pending", 1], ["Economics", "pending", 0],
+    ["Design", "pending", 2], ["Literature", "main", 0], ["Portfolio", "pending", 0],
+  ]);
+  deepEqual(branches, [
+    { examId: "Statistics", lane: 1, fork: 0, latestFailure: 3, end: 4, merged: true },
+    { examId: "Design", lane: 2, fork: 1, latestFailure: 1, end: 8, merged: false },
+    { examId: "Chemistry", lane: 1, fork: 5, latestFailure: 5, end: 6, merged: false },
+  ]);
+  deepEqual(points.filter(({ exam }) => exam === literature).map(({ date, grade, outcome }) => [date, grade, outcome]),
+    [[null, "27/30", "passed"]]);
+});
+
+test("reordering moves only exams with the same date, section, and academic year", () => {
   const exams = [exam("A"), exam("summer", { session: "summer" }), exam("B"), exam("2025", { academicYear: 2025 }),
-    exam("C"), exam("completed", { completed: true })];
+    exam("C"), exam("completed", { completed: true }), exam("dated", { examDate: "2027-01-03" })];
   const moved = reorderExams(exams, "C", "A");
-  deepEqual(moved.map(({ id }) => id), ["C", "summer", "A", "2025", "B", "completed"]);
+  deepEqual(moved.map(({ id }) => id), ["C", "summer", "A", "2025", "B", "completed", "dated"]);
   equal(reorderExams(moved, "C", "A"), moved);
-  for (const beforeId of ["C", "missing", "2025", "summer", "completed", null]) {
+  for (const beforeId of ["C", "missing", "2025", "summer", "completed", "dated", null]) {
     equal(reorderExams(exams, "C", beforeId), exams);
   }
   deepEqual(applySampleExamAction(moved, { type: "exam.reorder", id: "C", beforeId: null }), exams);
+});
+
+test("Planning lists upcoming exams nearest first, then past dates and undated cards", () => {
+  const tests = [
+    exam("Undated"), exam("Just missed", { examDate: "2027-01-10" }), exam("Later", { examDate: "2027-02-01" }),
+    exam("First", { examDate: "2027-01-14" }), exam("Earlier", { examDate: "2027-01-02" }),
+    exam("Same date", { examDate: "2027-01-14" }),
+    exam("Completed earlier", { examDate: "2027-01-02", completed: true }),
+    exam("Completed yesterday", { examDate: "2027-01-10", completed: true }),
+    exam("Completed without date", { completed: true }),
+  ];
+  const names = (items: readonly Exam[]) => items.map(({ name }) => name);
+  const sorted = examZonesForYear(tests, 2026, "2027-01-11");
+  deepEqual(names(sorted.winter.exams), ["First", "Same date", "Later", "Just missed", "Earlier", "Undated"]);
+  deepEqual(names(sorted.completed.exams), ["Completed yesterday", "Completed earlier", "Completed without date"]);
+  equal(tests[0].name, "Undated");
+  const sameDateOrder = reorderExams(tests, "Same date", "First");
+  deepEqual(names(examZonesForYear(sameDateOrder, 2026, "2027-01-11").winter.exams).slice(0, 2), ["Same date", "First"]);
+  const nextDay = examZonesForYear(tests, 2026, "2027-01-15");
+  deepEqual(names(nextDay.winter.exams).slice(0, 3), ["Later", "First", "Same date"]);
+});
+
+test("every Planning section applies the same date order", () => {
+  const sections: [ExamZone, Partial<Exam>][] = [
+    ["winter", { session: "winter" }],
+    ["summer", { session: "summer" }],
+    ["resit", { session: "resit" }],
+    ["unscheduled", { session: null }],
+    ["retake", { session: "resit", attempts: [{ id: "failed", date: "2027-01-02", grade: "17/30", outcome: "notPassed" }] }],
+    ["completed", { completed: true }],
+  ];
+  const dates = [null, "2027-01-01", "2027-02-01", "2027-01-09", "2027-01-12"] as const;
+  const exams = sections.flatMap(([section, fields]) => dates.map((examDate, index) =>
+    exam(`${section}-${index}`, { ...fields, examDate })));
+  const zones = examZonesForYear(exams, 2026, "2027-01-10");
+  for (const [section] of sections) {
+    deepEqual(zones[section].exams.map(({ examDate }) => examDate),
+      ["2027-01-12", "2027-02-01", "2027-01-09", "2027-01-01", null], section);
+  }
 });
 
 for (const gradeSystem of GRADE_SYSTEMS) {
@@ -29,7 +145,7 @@ for (const gradeSystem of GRADE_SYSTEMS) {
     for (const [preset, customCount, expectedCount] of [["few", 7, 5], ["many", 7, 24], ["custom", 7, 7]] as const) {
       const count = sampleExamCount(preset, customCount);
       const original = createSampleExams(today, 2026, DEFAULT_SESSION_MONTHS, count, gradeSystem);
-      const regenerated = createSampleExams(today, 2026, DEFAULT_SESSION_MONTHS, count, gradeSystem, original);
+      const regenerated = createSampleExams(today, 2026, DEFAULT_SESSION_MONTHS, count, gradeSystem, { previousExams: original });
       for (const exams of [original, regenerated]) {
         equal(exams.length, expectedCount);
         const { completed, gradeTrend } = examProgress(exams, gradeSystem);
@@ -54,11 +170,34 @@ for (const gradeSystem of GRADE_SYSTEMS) {
   });
 }
 
+test("sample exam placement uses the chosen periods for upcoming sittings", () => {
+  const today = "2027-07-31";
+  const months = { winter: [11], summer: [7], resit: [9] } as const;
+  const automatic = createSampleExams(today, 2026, months, 24, "outOf30");
+  const historicalOrUndated = ({ completed, examDate }: Exam) => completed || examDate === null;
+  for (const placement of ["all", ...EXAM_SESSIONS] as const) {
+    const exams = createSampleExams(today, 2026, months, 24, "outOf30", { placement });
+    deepEqual(exams.filter(historicalOrUndated), automatic.filter(historicalOrUndated));
+    const regenerated = createSampleExams(today, 2026, months, 24, "outOf30", { placement, previousExams: exams });
+    for (const sample of [exams, regenerated]) {
+      const upcoming = sample.filter((exam) => !historicalOrUndated(exam));
+      deepEqual([...new Set(upcoming.map(({ session }) => session))], placement === "all" ? EXAM_SESSIONS : [placement]);
+      for (const { examDate, session } of upcoming) {
+        ok(examDate && examDate >= today && session);
+        ok(months[session].some((month) => month === Number(examDate.slice(5, 7))));
+      }
+      equal(examDestination(sample[7]), "retake", "Scheduling the next sitting preserves the open retake");
+    }
+  }
+});
+
 test("switching the sample grade system refreshes grades and preserves the rest of the sample exams", () => {
   const exams = createSampleExams("2027-01-02", 2026, DEFAULT_SESSION_MONTHS, 5, "outOf30");
   exams[0] = { ...exams[0], name: "Renamed for testing", credits: 7 };
-  const original: SampleExamSettings = { preset: "few", count: 12, gradeSystem: "outOf30", exams };
+  const original: SampleExamSettings = { preset: "few", count: 12, placement: "byDate", gradeSystem: "outOf30", exams,
+    dayNotes: { "2026-03-16": "Review the next chapter" } };
   const updated = sampleExamsForGradeSystem(original, "outOf15");
+  equal(updated.dayNotes, original.dayNotes);
   equal(updated.gradeSystem, "outOf15");
   equal(updated.preset, original.preset);
   equal(updated.count, original.count);
@@ -68,6 +207,26 @@ test("switching the sample grade system refreshes grades and preserves the rest 
   equal(exams[0].grade, "24/30");
   equal(updated.exams[2].grade, null);
   equal(examProgress(updated.exams, "outOf15").gradeTrend.length, 4);
+});
+
+test("generated exams show overlapping retakes and an open branch in the larger preset", () => {
+  const today = "2027-01-02";
+  for (const [count, openBranches] of [[5, 0], [24, 1]]) {
+    const original = createSampleExams(today, 2026, DEFAULT_SESSION_MONTHS, count, "outOf30");
+    const regenerated = createSampleExams(today, 2026, DEFAULT_SESSION_MONTHS, count, "outOf30", { previousExams: original });
+    for (const exams of [original, regenerated]) {
+      const { points, branches, laneCount } = examTimeline(exams);
+      ok(laneCount >= 4, "At least three retake branches are open at the same time");
+      equal(branches.filter(({ merged }) => merged).length, 3);
+      equal(branches.filter(({ merged }) => !merged).length, openBranches);
+      ok(branches.some(({ fork, latestFailure }) => latestFailure > fork), "A branch contains more than one failed attempt");
+      for (const branch of branches) {
+        const lastAttempt = points[branch.latestFailure].date;
+        const endDate = points[branch.end].date;
+        ok(lastAttempt && endDate && lastAttempt < endDate, "The next sitting comes after the last failed attempt");
+      }
+    }
+  }
 });
 
 test("academic progress averages each grade scale and weights grades by exam credits", () => {
@@ -217,7 +376,7 @@ test("session workloads use only unfinished exams in the selected academic year"
     exam("No session", { credits: 20, session: null }),
     exam("Research project", { credits: 24, session: "summer" }),
     exam("Resit workload", { credits: 25, session: "resit" }),
-  ], 2026);
+  ], 2026, "2027-01-11");
   deepEqual(EXAM_SESSIONS.map((session) => zones[session].credits), [15, 24, 25]);
   deepEqual(zones.completed.exams.map(({ name }) => name), ["Already passed"]);
   deepEqual(zones.unscheduled.exams.map(({ name }) => name), ["No session"]);
@@ -235,7 +394,7 @@ test("credit systems set workload cutoffs at equivalent loads", () => {
   deepEqual(examWorkloadLimits("US"), { lightMax: 7, moderateMax: 12 });
 });
 
-test("exam grades follow the chosen scale and can be left blank", () => {
+test("the grade parser follows the chosen scale and distinguishes empty input", () => {
   equal(acceptsExamGradeInput("28/30", "outOf30"), true);
   equal(acceptsExamGradeInput("30L", "outOf30"), false);
   equal(acceptsExamGradeInput("87,5 %", "percentage"), true);
@@ -272,15 +431,19 @@ test("exam grades follow the chosen scale and can be left blank", () => {
   equal(examGradeBadge("A-"), "A-");
 });
 
-test("the grade slider preserves a separate empty position and follows each grade scale", () => {
-  equal(examGradeRange("outOf30", null).position, NO_GRADE_POSITION);
+test("the grade slider selects only scores on each scale", () => {
+  for (const system of ["outOf30", "outOf15", "letter", "percentage"] as const) {
+    equal(examGradeRange(system, null).position, null);
+    equal(examGradeRange(system, undefined).position, null);
+  }
   equal(examGradeRange("outOf30", "0/30").position, 0);
   equal(examGradeRange("outOf30", "30L").position, 30);
-  equal(examGradeFromPosition("outOf30", NO_GRADE_POSITION), "");
+  equal(examGradeFromPosition("outOf30", 0), "0/30");
   equal(examGradeFromPosition("outOf30", 22), "22/30");
   deepEqual(examGradeRange("outOf15", "0/15"), { system: "outOf15", max: 15, position: 0 });
   equal(examGradeFromPosition("outOf15", 15), "15/15");
   const letter = examGradeRange("letter", "B+");
+  ok(letter.position !== null);
   equal(examGradeFromPosition("letter", letter.position), "B+");
   equal(examGradeFromPosition("letter", letter.position + 1), "A-");
   equal(examGradeFromPosition("letter", 0), "F-");

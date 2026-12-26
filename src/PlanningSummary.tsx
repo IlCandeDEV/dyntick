@@ -35,7 +35,8 @@ export function PlanningSummary({ exams, zones, today, creditSystem, dateFormat,
         <h2 id="session-workload-title">{copy.sessionWorkload}</h2>
         <dl className="exam-workloads">
           {EXAM_SESSIONS.map((session) => {
-            const { credits } = zones[session];
+            const credits = zones[session].credits + zones.retake.exams.reduce((total, exam) =>
+              total + (exam.session === session ? exam.credits : 0), 0);
             const workload = examWorkload(credits, limits);
             return (
               <div key={session}>

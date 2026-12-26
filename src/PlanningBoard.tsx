@@ -1,9 +1,9 @@
 import { Component, createRef, type ReactNode } from "react";
 import { motion, REDUCED_MOTION_QUERY } from "./motion.ts";
-import { examDestination, type Exam } from "./planning.ts";
+import type { ExamZones } from "./planning.ts";
 
-type Props = { active: boolean; year: number; exams: readonly Exam[]; landingExamId?: string; children: ReactNode };
-type Positions = Map<HTMLElement, { x: number; y: number }>;
+type Props = { active: boolean; year: number; zones: ExamZones; landingExamId?: string; children: ReactNode };
+type Positions = Map<string, { tile: HTMLElement; x: number; y: number }>;
 
 export class PlanningBoard extends Component<Props, Record<string, never>, Positions | null> {
   private readonly board = createRef<HTMLElement>();
@@ -20,21 +20,23 @@ export class PlanningBoard extends Component<Props, Record<string, never>, Posit
     if (!board) return positions;
     const origin = board.getBoundingClientRect();
     for (const tile of board.querySelectorAll<HTMLElement>(".exam-tiles > li")) {
-      if (tile.closest("[inert]")) continue;
+      const id = tile.dataset.examId;
+      if (!id || tile.closest("[inert]")) continue;
       const bounds = tile.getBoundingClientRect();
-      positions.set(tile, { x: bounds.left - origin.left, y: bounds.top - origin.top });
+      positions.set(id, { tile, x: bounds.left - origin.left, y: bounds.top - origin.top });
     }
     return positions;
   }
 
   getSnapshotBeforeUpdate(previous: Props): Positions | null {
-    const { active, year, exams } = this.props;
-    if (!active || !previous.active || year !== previous.year || exams === previous.exams ||
+    const { active, year, zones } = this.props;
+    if (!active || !previous.active || year !== previous.year || zones === previous.zones ||
       matchMedia(REDUCED_MOTION_QUERY).matches) return null;
-    const before = previous.exams.filter((exam) => exam.academicYear === year);
-    const after = exams.filter((exam) => exam.academicYear === year);
-    const moved = after.length !== before.length || after.some((exam, index) =>
-      exam.id !== before[index].id || examDestination(exam) !== examDestination(before[index]));
+    const moved = (Object.keys(zones) as (keyof ExamZones)[]).some((zone) => {
+      const before = previous.zones[zone].exams;
+      const after = zones[zone].exams;
+      return after.length !== before.length || after.some((exam, index) => exam.id !== before[index].id);
+    });
     return moved ? this.positions() : null;
   }
 
@@ -46,20 +48,26 @@ export class PlanningBoard extends Component<Props, Record<string, never>, Posit
     if (!first) return;
     this.stopMovements();
     const last = this.positions();
-    for (const [tile, end] of last) {
-      if (tile.dataset.examId === this.props.landingExamId) continue;
-      // Cards that stayed in their list keep their DOM node across the move.
-      const start = first.get(tile);
+    const closingDialog = this.board.current?.querySelector(".exam-edit-dialog[open][data-closing]");
+    let delay = 0;
+    for (const transition of closingDialog?.getAnimations() ?? []) {
+      const endTime = transition.effect?.getComputedTiming().endTime;
+      const elapsed = typeof transition.currentTime === "number" ? transition.currentTime : 0;
+      if (typeof endTime === "number" && Number.isFinite(endTime)) delay = Math.max(delay, endTime - elapsed);
+    }
+    for (const [id, end] of last) {
+      if (id === this.props.landingExamId) continue;
+      const start = first.get(id);
       if (!start) continue;
       const x = start.x - end.x;
       const y = start.y - end.y;
       if (Math.abs(x) < 0.5 && Math.abs(y) < 0.5) continue;
-      const movement = tile.animate([
+      const movement = end.tile.animate([
         { transform: `translate(${x}px, ${y}px)` },
         { transform: "none" },
-      ], { ...motion.examReflow, fill: "backwards" });
-      this.movements.set(tile, movement);
-      movement.onfinish = () => this.movements.delete(tile);
+      ], { ...motion.examReflow, delay, fill: "backwards" });
+      this.movements.set(end.tile, movement);
+      movement.onfinish = () => this.movements.delete(end.tile);
     }
   }
 

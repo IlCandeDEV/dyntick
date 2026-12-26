@@ -15,21 +15,21 @@ At some point I thought that maybe other people would take advantage of this too
 <details open>
 <summary>Dyntick screenshots</summary>
 
-![Dyntick 4.2.0 Dashboard tab in the dark theme](docs/screenshots/dashboard-v4.2.0-dark.png)
+![Dyntick 4.3.0 Dashboard tab in the dark theme](docs/screenshots/dashboard-v4.3.0-dark.png)
 
-*Dashboard · Dark theme · Dyntick 4.2.0*
+*Dashboard · Dark theme · Dyntick 4.3.0*
 
-![Dyntick 4.2.0 Pomodoro tab in the light theme](docs/screenshots/pomodoro-v4.2.0-light.png)
+![Dyntick 4.3.0 Pomodoro tab in the light theme](docs/screenshots/pomodoro-v4.3.0-light.png)
 
-*Pomodoro · Light theme · Dyntick 4.2.0*
+*Pomodoro · Light theme · Dyntick 4.3.0*
 
-![Dyntick 4.2.0 Pomodoro tab in the dark theme](docs/screenshots/pomodoro-v4.2.0-dark.png)
+![Dyntick 4.3.0 Pomodoro tab in the dark theme](docs/screenshots/pomodoro-v4.3.0-dark.png)
 
-*Pomodoro · Dark theme · Dyntick 4.2.0*
+*Pomodoro · Dark theme · Dyntick 4.3.0*
 
-![Dyntick 4.2.0 Activity tab in the dark theme](docs/screenshots/activity-v4.2.0-dark.png)
+![Dyntick 4.3.0 Activity tab in the dark theme](docs/screenshots/activity-v4.3.0-dark.png)
 
-*Activity · Dark theme · Dyntick 4.2.0*
+*Activity · Dark theme · Dyntick 4.3.0*
 
 </details>
 
@@ -77,7 +77,7 @@ At some point I thought that maybe other people would take advantage of this too
 ## Install
 
 1. Install [Docker Desktop](https://docs.docker.com/desktop/) on macOS or Windows. On Linux, install [Docker Engine](https://docs.docker.com/engine/install/) and the [Docker Compose plugin](https://docs.docker.com/compose/install/linux/). Check that `docker compose version` works.
-2. Create and enter a folder for Dyntick. Save the [Compose file from main](compose.yaml) as `compose.yaml` to follow the latest stable image, or use the [4.2.0 release attachment](https://github.com/IlCandeDEV/dyntick/releases/download/4.2.0/compose.yaml) to pin that version.
+2. Create and enter a folder for Dyntick. Save the [Compose file from main](compose.yaml) as `compose.yaml` to follow the latest stable image, or use the [latest release attachment](https://github.com/IlCandeDEV/dyntick/releases/latest/download/compose.yaml) to pin the version you download.
 3. Start Dyntick from that folder.
 
    ```sh
@@ -113,7 +113,7 @@ To select a specific version, add the following to the `.env` file next to `comp
 DYNTICK_VERSION=4.2.0
 ```
 
-The version stays pinned until you change the setting. The release attachment defaults to 4.2.0, so if you started with that file, set `DYNTICK_VERSION=latest` to follow stable releases.
+The version stays pinned until you change the setting. The release attachment pins its own version. If you started with that file, set `DYNTICK_VERSION=latest` to follow stable releases.
 
 ## How to Backup the database
 

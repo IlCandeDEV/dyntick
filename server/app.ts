@@ -1,12 +1,13 @@
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { extname, relative, resolve } from "node:path";
 import { parseActivity } from "../src/activity.ts";
-import { EXAM_MONTHS, EXAM_SESSIONS, isCreditSystem, isDateFormat, isExamDate, isExamMonth, isExamSession, isGradeSystem, isPlanningYear, MAX_EXAM_CREDITS, MAX_EXAM_GRADE_LENGTH, MAX_EXAM_NAME_LENGTH, type ExamSession } from "../src/planning.ts";
+import { EXAM_MONTHS, EXAM_SESSIONS, isCreditSystem, isDateFormat, isExamDate, isExamMonth, isExamSession, isGradeSystem, isPlanningYear,
+  MAX_EXAM_CREDITS, MAX_EXAM_DAY_NOTE_LENGTH, MAX_EXAM_GRADE_LENGTH, MAX_EXAM_NAME_LENGTH, type ExamResult, type ExamSession } from "../src/planning.ts";
 import { SYNC_REVISION_HEADER, SYNC_TIME_HEADER, type Action } from "../src/protocol.ts";
 import { isActivityYear, isHourFormat, isLanguage, isTimerDurations, isTimerMinutes, MAX_CYCLE_SESSIONS, MODES, parseDisplayName, type Preferences } from "../src/timer.ts";
 import { isWeekStart } from "../src/week.ts";
 import { StateConflict, StudyDatabase } from "./db.ts";
-import { createLatestReleaseLookup, type ReleaseFetch } from "./releases.ts";
+import { createReleaseLookup, type ReleaseFetch } from "./releases.ts";
 
 const MAX_BODY = 2 * 1024 * 1024;
 const SECURITY_HEADERS = {
@@ -71,6 +72,15 @@ function examGrade(value: unknown): string | null {
   return grade || null;
 }
 
+function examResult(value: unknown): ExamResult {
+  if (!object(value) || !isExamDate(value.date)) throw new HttpError(400, "invalid_action");
+  only(value, ["id", "date", "grade"]);
+  id(value.id);
+  const grade = examGrade(value.grade);
+  if (grade === null && value.grade !== null) throw new HttpError(400, "invalid_exam_grade");
+  return { id: value.id, date: value.date, grade };
+}
+
 function examMonths(value: unknown) {
   if (!Array.isArray(value) || value.length === 0 || value.length > EXAM_MONTHS.length ||
       !value.every(isExamMonth) || new Set(value).size !== value.length) {
@@ -91,7 +101,8 @@ function actionFrom(value: unknown): Action {
     return { type: "mode", mode: value.mode as typeof MODES[number] };
   }
   if (value.type === "exam.create" && object(value.exam)) {
-    only(value, ["type", "exam"]);
+    only(value, ["type", "exam", "result"]);
+    if ("result" in value && ("completed" in value.exam || "grade" in value.exam)) throw new HttpError(400, "invalid_action");
     only(value.exam, ["id", "name", "academicYear", "session", "credits", "examDate", "completed", "grade"]);
     const { id: examId, name, academicYear, session } = value.exam;
     id(examId);
@@ -101,13 +112,14 @@ function actionFrom(value: unknown): Action {
       ...("examDate" in value.exam ? { examDate: examDate(value.exam.examDate) } : {}),
       ...("completed" in value.exam ? { completed: examCompleted(value.exam.completed) } : {}),
       ...("grade" in value.exam ? { grade: examGrade(value.exam.grade) } : {}),
-    } };
+    }, ...("result" in value ? { result: examResult(value.result) } : {}) };
   }
   if (value.type === "exam.update" && object(value.patch)) {
-    only(value, ["type", "id", "patch"]);
+    only(value, ["type", "id", "patch", "result"]);
+    if ("result" in value && ("completed" in value.patch || "grade" in value.patch)) throw new HttpError(400, "invalid_action");
     only(value.patch, ["name", "session", "credits", "examDate", "completed", "grade"]);
     id(value.id);
-    if (Object.keys(value.patch).length === 0) throw new HttpError(400, "invalid_action");
+    if (Object.keys(value.patch).length === 0 && !("result" in value)) throw new HttpError(400, "invalid_action");
     return { type: value.type, id: value.id, patch: {
       ...("name" in value.patch ? { name: examName(value.patch.name) } : {}),
       ...("session" in value.patch ? { session: examSession(value.patch.session) } : {}),
@@ -115,7 +127,7 @@ function actionFrom(value: unknown): Action {
       ...("examDate" in value.patch ? { examDate: examDate(value.patch.examDate) } : {}),
       ...("completed" in value.patch ? { completed: examCompleted(value.patch.completed) } : {}),
       ...("grade" in value.patch ? { grade: examGrade(value.patch.grade) } : {}),
-    } };
+    }, ...("result" in value ? { result: examResult(value.result) } : {}) };
   }
   if (value.type === "exam.reorder") {
     only(value, ["type", "id", "beforeId"]);
@@ -127,6 +139,14 @@ function actionFrom(value: unknown): Action {
     only(value, ["type", "id"]);
     id(value.id);
     return { type: value.type, id: value.id };
+  }
+  if (value.type === "agenda.note") {
+    only(value, ["type", "date", "text"]);
+    const { date, text } = value;
+    if (!isExamDate(date) || typeof text !== "string" || text.length > MAX_EXAM_DAY_NOTE_LENGTH) {
+      throw new HttpError(400, "invalid_agenda_note");
+    }
+    return { type: value.type, date, text: text.trim() };
   }
   if (value.type === "session.months") {
     only(value, ["type", "session", "months"]);
@@ -219,11 +239,14 @@ export interface ApplicationOptions {
   staticDirectory?: string;
   now?: () => number;
   fetchRelease?: ReleaseFetch;
+  releaseVersion?: string;
 }
 
 export function createApplication(options: ApplicationOptions) {
   const database = new StudyDatabase(options.databasePath, options.now);
-  const latestRelease = createLatestReleaseLookup(options.fetchRelease, options.now);
+  const latestRelease = createReleaseLookup(options.fetchRelease, options.now);
+  const installedRelease = options.releaseVersion && /^\d+\.\d+\.\d+$/.test(options.releaseVersion)
+    ? createReleaseLookup(options.fetchRelease, options.now, options.releaseVersion) : null;
   const directory = options.staticDirectory ? realpathSync(options.staticDirectory) : null;
   const cache = new Map<string, { data: Uint8Array<ArrayBuffer>; gzip: Uint8Array<ArrayBuffer> | null; type: string }>();
   const json = (value: unknown, status = 200, extra: Record<string, string> = {}) =>
@@ -250,9 +273,10 @@ export function createApplication(options: ApplicationOptions) {
             headers: { ...SECURITY_HEADERS, "Cache-Control": "no-store", [SYNC_TIME_HEADER]: String(state.serverNow) },
           });
         }
-        if (url.pathname === "/api/latest-release") {
+        if (url.pathname === "/api/latest-release" || url.pathname === "/api/installed-release") {
           if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405, { Allow: "GET" });
-          return json(await latestRelease() ?? { version: null, tag: null, notes: null });
+          const release = url.pathname === "/api/latest-release" ? latestRelease : installedRelease;
+          return json(await release?.() ?? { version: null, tag: null, notes: null });
         }
         if (url.pathname === "/api/action" || url.pathname === "/api/import") {
           if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405, { Allow: "POST" });

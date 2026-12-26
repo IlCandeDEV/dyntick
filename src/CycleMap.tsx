@@ -47,8 +47,8 @@ export const CycleMap = memo(function CycleMap({ preferences, timer, copy }: { p
             <mask id={arrowMask} maskUnits="userSpaceOnUse" x="0" y="0" width={layout.width} height={layout.height}>
               <rect width={layout.width} height={layout.height} fill="white" />
               {layout.points.map(({ x, y, face }, index) => (
-                <rect key={index} x={x - face.width / 2} y={y - face.height / 2}
-                  width={face.width} height={face.height} rx={face.radius} fill="black" />
+                <rect key={index} className="cycle-map-node-cutout" x={x - face.width / 2} y={y - face.height / 2}
+                  width={face.width} height={face.height} fill="black" />
               ))}
             </mask>
             <g mask={`url(#${arrowMask})`}>
@@ -73,7 +73,6 @@ export const CycleMap = memo(function CycleMap({ preferences, timer, copy }: { p
                     left: point.x, top: point.y,
                     "--cycle-face-width": `${point.face.width}px`,
                     "--cycle-face-height": `${point.face.height}px`,
-                    "--cycle-face-radius": `${point.face.radius}px`,
                   } as CSSProperties} onClick={() => setInspection(phase.id)}
                   onKeyDown={(event) => {
                     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;

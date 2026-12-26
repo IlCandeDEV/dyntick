@@ -1,14 +1,20 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import { ExamEditor, type ExamEditorOptions } from "./ExamEditor.tsx";
 import { Icon } from "./Icons.tsx";
 import type { Messages } from "./i18n.ts";
-import { adjacentExamMonth, examCalendarWeeks, examRoadmap, formatExamDate, type Exam } from "./planning.ts";
+import { CalendarNavigation } from "./CalendarNavigation.tsx";
+import { adjacentExamMonth, examCalendarWeeks, examRoadmap, formatExamDate, MAX_EXAM_DAY_NOTE_LENGTH, type Exam, type ExamDayNotes } from "./planning.ts";
 import { orderedWeekdays } from "./week.ts";
 
-function ExamList({ exams, copy, disabled, onEdit, onHoverExam, onFocusExam }: {
+const DAY_OFFSET: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
+const NOTE_SAVE_DELAY_MS = 450;
+const NOTE_RETRY_DELAY_MS = 1000;
+type NoteDraft = { text: string; saveAt: number };
+
+function ExamList({ exams, messages, disabled, onEdit, onHoverExam, onFocusExam }: {
   exams: readonly Exam[];
-  copy: Messages["planning"];
+  messages: Messages;
   disabled: boolean;
   onEdit: (exam: Exam, trigger: HTMLButtonElement) => void;
   onHoverExam: (id: string | null) => void;
@@ -23,27 +29,34 @@ function ExamList({ exams, copy, disabled, onEdit, onHoverExam, onFocusExam }: {
           onFocus={(event) => { if (event.currentTarget.matches(":focus-visible")) onFocusExam(exam.id); }}
           onBlur={() => onFocusExam(null)}
           onClick={(event) => onEdit(exam, event.currentTarget)}>
-          <Icon name={exam.completed ? "check" : "book"} width="15" height="15" />
-          <span>
-            <strong>{exam.name}</strong>
-            {exam.session && <small>{copy.sessions[exam.session]}</small>}
+          <strong>{exam.name}</strong>
+          <span className="exam-roadmap-entry-status" data-completed={exam.completed}>
+            {exam.completed ? messages.planning.completed : messages.examRoadmap.toDo}
           </span>
-          {exam.completed && <span className="exam-roadmap-completed">{copy.completed}</span>}
         </button>
       </li>
     ))}
   </ul>;
 }
 
-export function ExamRoadmap({ exams, active, today, dateFormat, messages, disabled, weekStart, ...editorOptions }: ExamEditorOptions & {
+export type ExamRoadmapProps = ExamEditorOptions & {
   exams: readonly Exam[];
   active: boolean;
-}) {
+  dayNotes: ExamDayNotes;
+  onSaveDayNote: (date: string, text: string) => Promise<boolean>;
+  onDayNotePendingChange: (pending: boolean) => void;
+};
+
+export function ExamRoadmap({ exams, active, dayNotes, onSaveDayNote, onDayNotePendingChange, today, dateFormat, messages, disabled, weekStart,
+  ...editorOptions }: ExamRoadmapProps) {
   const copy = messages.examRoadmap;
   const byMonth = useMemo(() => examRoadmap(exams), [exams]);
   const [pickedMonth, setPickedMonth] = useState<string | null>(null);
   const [pendingMonth, setPendingMonth] = useState<string | null>(null);
   const [pickedDay, setPickedDay] = useState<string | null>(null);
+  const [focusedDate, setFocusedDate] = useState<string | null>(null);
+  const [noteDrafts, setNoteDrafts] = useState<Record<string, NoteDraft>>({});
+  const [savingNote, setSavingNote] = useState(false);
   const [hoveredExam, setHoveredExam] = useState<string | null>(null);
   const [focusedExam, setFocusedExam] = useState<string | null>(null);
   const [editing, setEditing] = useState<Exam | null>(null);
@@ -59,10 +72,20 @@ export function ExamRoadmap({ exams, active, today, dateFormat, messages, disabl
   const previous = adjacentExamMonth(pendingMonth ?? month, -1);
   const next = adjacentExamMonth(pendingMonth ?? month, 1);
   const days = byMonth.get(month);
-  const day = pickedDay && days?.has(pickedDay) ? pickedDay : null;
+  const day = pickedDay?.slice(0, 7) === month ? pickedDay : null;
+  const tabDate = focusedDate?.slice(0, 7) === month ? focusedDate : (month === currentMonth ? today : `${month}-01`);
+  const savedNote = day ? dayNotes[day] ?? "" : "";
+  const note = day ? noteDrafts[day]?.text ?? savedNote : "";
+  const queuedNote = useMemo(() => Object.entries(noteDrafts)
+    .filter(([date, draft]) => draft.text.trim() !== (dayNotes[date] ?? ""))
+    .sort(([, left], [, right]) => left.saveAt - right.saveAt)[0], [dayNotes, noteDrafts]);
+  const notePending = savingNote || Boolean(queuedNote);
   const agenda = useMemo<[string, Exam[]][]>(() => {
     if (!days) return [];
-    if (day) return [[day, days.get(day)!]];
+    if (day) {
+      const entries = days.get(day);
+      return entries ? [[day, entries]] : [];
+    }
     return Array.from(days).sort(([left], [right]) => left.localeCompare(right));
   }, [days, day]);
   const showAgendaLine = agenda.length > 1;
@@ -74,8 +97,16 @@ export function ExamRoadmap({ exams, active, today, dateFormat, messages, disabl
     monthLabel: new Intl.DateTimeFormat(messages.locale, { month: "long", year: "numeric", timeZone: "UTC" }),
     dayLabel: new Intl.DateTimeFormat(messages.locale, { dateStyle: "full", timeZone: "UTC" }),
   }), [messages.locale]);
-  const monthName = monthLabel.format(new Date(`${month}-01T00:00:00Z`));
+  const monthParts = monthLabel.formatToParts(new Date(`${month}-01T00:00:00Z`));
+  const monthName = monthParts.map(({ value }) => value).join("");
   const fullDate = (date: string) => dayLabel.format(new Date(`${date}T00:00:00Z`));
+  const focusAdjacentDate = (event: KeyboardEvent<HTMLButtonElement>, date: string) => {
+    const offset = DAY_OFFSET[event.key];
+    if (offset === undefined || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    event.preventDefault();
+    const next = Number(date.slice(-2)) + offset;
+    event.currentTarget.closest("table")?.querySelector<HTMLButtonElement>(`[data-date="${month}-${String(next).padStart(2, "0")}"]`)?.focus();
+  };
   const showMonth = useCallback((value: string) => {
     setPendingMonth(null);
     setPickedMonth(value === currentMonth ? null : value);
@@ -108,6 +139,38 @@ export function ExamRoadmap({ exams, active, today, dateFormat, messages, disabl
       setFocusedExam(null);
     }
   }, [active]);
+
+  useLayoutEffect(() => {
+    onDayNotePendingChange(notePending);
+    return () => onDayNotePendingChange(false);
+  }, [notePending, onDayNotePendingChange]);
+
+  useEffect(() => {
+    if (disabled || savingNote) return;
+    // Keep edits made during a request until the shared value confirms what was saved.
+    const entries = Object.entries(noteDrafts);
+    const drafts = entries.filter(([date, draft]) => draft.text !== (dayNotes[date] ?? ""));
+    if (drafts.length !== entries.length) {
+      setNoteDrafts((current) => current === noteDrafts ? Object.fromEntries(drafts) : current);
+      return;
+    }
+
+    if (!queuedNote) return;
+    const [date, draft] = queuedNote;
+    const timeout = window.setTimeout(() => {
+      const text = draft.text.trim();
+      setSavingNote(true);
+      const finish = (saved: boolean) => {
+        if (!saved) {
+          const saveAt = performance.now() + NOTE_RETRY_DELAY_MS;
+          setNoteDrafts((current) => current[date] === draft ? { ...current, [date]: { ...draft, saveAt } } : current);
+        }
+        setSavingNote(false);
+      };
+      void onSaveDayNote(date, text).then(finish, () => finish(false));
+    }, Math.max(0, draft.saveAt - performance.now()));
+    return () => window.clearTimeout(timeout);
+  }, [dayNotes, disabled, noteDrafts, onSaveDayNote, queuedNote, savingNote]);
 
   useLayoutEffect(() => {
     if (agendaScroll.current) agendaScroll.current.scrollTop = 0;
@@ -150,14 +213,10 @@ export function ExamRoadmap({ exams, active, today, dateFormat, messages, disabl
       <header className="exam-roadmap-header">
         <h2 id="exam-roadmap-title">{copy.title}</h2>
         <Button type="button" label={copy.today} variant="secondary"
-          className="secondary-icon-button exam-roadmap-today" onClick={() => chooseMonth(currentMonth)} />
-        <div className="exam-roadmap-month">
-          <Button type="button" label={copy.previousMonth} variant="secondary" isIconOnly isDisabled={!previous}
-            className="secondary-icon-button exam-roadmap-prev" icon={<Icon name="chevron" />} onClick={() => chooseMonth(previous)} />
-          <span className="exam-roadmap-month-label" aria-live="polite" aria-atomic="true">{monthName}</span>
-          <Button type="button" label={copy.nextMonth} variant="secondary" isIconOnly isDisabled={!next}
-            className="secondary-icon-button" icon={<Icon name="chevron" />} onClick={() => chooseMonth(next)} />
-        </div>
+          className="secondary-icon-button calendar-reset-button exam-roadmap-today" onClick={() => chooseMonth(currentMonth)} />
+        <CalendarNavigation dateParts={monthParts} periodKey={month} copy={messages.monthNavigation}
+          onPrevious={previous ? () => chooseMonth(previous) : undefined}
+          onNext={next ? () => chooseMonth(next) : undefined} />
       </header>
       <div className="exam-roadmap-layout" inert={changingMonth}>
         <div className="exam-roadmap-grid">
@@ -169,26 +228,34 @@ export function ExamRoadmap({ exams, active, today, dateFormat, messages, disabl
             <tbody>
               {weeks.map((week, row) => <tr key={row}>
                 {week.map((date, column) => {
-                  if (date === null) return <td key={column} className="exam-roadmap-outside" />;
+                  if (date === null) return <td key={column} />;
                   const entries = days?.get(date);
                   const number = Number(date.slice(-2));
                   const sharedDate = entries && entries.length > 1;
+                  const hasNote = Boolean(dayNotes[date]);
+                  const label = [fullDate(date), hasNote ? copy.dayNotes : null, entries && messages.planning.examCount(entries.length)]
+                    .filter(Boolean).join(" · ");
                   return <td key={date} data-today={date === today || undefined}>
-                    {entries ? <button type="button" className="exam-roadmap-day"
-                      aria-label={`${fullDate(date)} · ${messages.planning.examCount(entries.length)}`}
+                    <button type="button" className="exam-roadmap-day" data-date={date} tabIndex={date === tabDate ? 0 : -1}
+                      aria-label={label}
                       aria-current={date === today ? "date" : undefined} aria-pressed={day === date}
                       title={sharedDate ? copy.sharedDate : undefined}
-                      data-completed={entries.every((exam) => exam.completed)}
+                      data-has-exams={Boolean(entries) || undefined} data-has-note={hasNote || undefined}
                       data-shared-date={sharedDate || undefined}
                       data-agenda-highlight={highlightedDay === date || undefined}
-                      onClick={() => setPickedDay(day === date ? null : date)}>
+                      onKeyDown={(event) => focusAdjacentDate(event, date)} onFocus={() => setFocusedDate(date)}
+                      onClick={() => {
+                        setFocusedDate(date);
+                        setPickedDay(day === date ? null : date);
+                      }}>
                       <time dateTime={date} aria-hidden="true">{number}</time>
-                      <span className="exam-roadmap-day-count" aria-hidden="true">{entries.length}</span>
-                      <span className="exam-roadmap-day-names" aria-hidden="true">
-                        {entries.slice(0, 2).map((exam) => <span key={exam.id}>{exam.name}</span>)}
-                      </span>
-                    </button> : <time className="exam-roadmap-empty-day" dateTime={date}
-                      aria-current={date === today ? "date" : undefined} aria-label={fullDate(date)}>{number}</time>}
+                      {entries && <>
+                        <span className="exam-roadmap-day-count" aria-hidden="true">{entries.length}</span>
+                        <span className="exam-roadmap-day-names" aria-hidden="true">
+                          {entries.slice(0, 2).map((exam) => <span key={exam.id}>{exam.name}</span>)}
+                        </span>
+                      </>}
+                    </button>
                   </td>;
                 })}
               </tr>)}
@@ -198,12 +265,11 @@ export function ExamRoadmap({ exams, active, today, dateFormat, messages, disabl
         <section className="exam-roadmap-agenda" aria-labelledby="exam-roadmap-agenda-title">
           <header className="exam-roadmap-agenda-header">
             <h3 id="exam-roadmap-agenda-title" ref={agendaHeading} tabIndex={-1} aria-live="polite">{day ? fullDate(day) : copy.agenda}</h3>
-            {day && <button type="button" className="exam-roadmap-show-month" onClick={() => {
-              setPickedDay(null);
-              agendaHeading.current?.focus({ preventScroll: true });
-            }}>
-              {copy.showMonth}
-            </button>}
+            {day && <Button type="button" label={copy.showMonth} variant="secondary"
+              className="secondary-icon-button exam-roadmap-show-month" onClick={() => {
+                setPickedDay(null);
+                agendaHeading.current?.focus({ preventScroll: true });
+              }} />}
           </header>
           <div className="exam-roadmap-agenda-scroll" ref={agendaScroll} role="group" aria-labelledby="exam-roadmap-agenda-title" tabIndex={0}
             data-leaving={changingMonth || undefined}>
@@ -214,11 +280,31 @@ export function ExamRoadmap({ exams, active, today, dateFormat, messages, disabl
                   {agenda.map(([date, entries]) => <li key={date}>
                     <time dateTime={date} title={fullDate(date)}>{formatExamDate(date, dateFormat)}</time>
                     {entries.length > 1 && <p className="exam-date-warning">{copy.sharedDate}</p>}
-                    <ExamList exams={entries} copy={messages.planning} disabled={disabled} onEdit={editExam}
+                    <ExamList exams={entries} messages={messages} disabled={disabled} onEdit={editExam}
                       onHoverExam={setHoveredExam} onFocusExam={setFocusedExam} />
                   </li>)}
                 </ol>
-              ) : <p className="dashboard-empty">{copy.noExams}</p>}
+              ) : <>
+                <p className="dashboard-empty">{day ? copy.noExamsOnDay : copy.noExams}</p>
+                {!day && <p className="dashboard-empty">{copy.dayNoteHint}</p>}
+              </>}
+              {day && <div className="exam-day-note">
+                <label className="field">
+                  <span>{copy.dayNotes}</span>
+                  <span className="exam-day-note-input" data-note-text={note}>
+                    <textarea rows={1} maxLength={MAX_EXAM_DAY_NOTE_LENGTH} placeholder={copy.dayNotePlaceholder} value={note} onChange={(event) => {
+                      const text = event.currentTarget.value;
+                      const saveAt = performance.now() + NOTE_SAVE_DELAY_MS;
+                      setNoteDrafts((current) => ({ ...current, [day]: { text, saveAt } }));
+                    }} onBlur={() => {
+                      setNoteDrafts((current) => {
+                        const draft = current[day];
+                        return draft ? { ...current, [day]: { text: draft.text.trim(), saveAt: 0 } } : current;
+                      });
+                    }} />
+                  </span>
+                </label>
+              </div>}
             </div>
           </div>
         </section>

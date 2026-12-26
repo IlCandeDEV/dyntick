@@ -1,5 +1,5 @@
 import type { RecordedBreak, StudyActivity } from "./activity.ts";
-import type { Exam, PlanningAction, SessionMonths } from "./planning.ts";
+import type { Exam, ExamDayNotes, PlanningAction, SessionMonths } from "./planning.ts";
 import type { Mode, Preferences, TimerState } from "./timer.ts";
 
 /** The single user's durable state, shared by every device using this installation. */
@@ -14,6 +14,7 @@ export interface Snapshot {
   activity: StudyActivity;
   cycleBreaks: RecordedBreak[];
   exams: Exam[];
+  examDayNotes: ExamDayNotes;
   sessionMonths: SessionMonths;
 }
 
