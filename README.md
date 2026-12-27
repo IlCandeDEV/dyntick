@@ -133,16 +133,7 @@ To restore, keep Dyntick stopped while replacing its database files in the data 
 
 ## Upgrade from Dyntick 1.x
 
-**IF YOU ARE UPDATING FROM 1.x replace your old Compose file before starting version 2.0.0.** The 1.x Compose has a read-only filesystem and no database volume. Updating its image alone does not provide the persistent storage required by 2.0.0.
-
-1. Keep a copy of your current Compose and replace it with the [new Compose](compose.yaml).
-2. Keep the same project folder and your chosen host port, such as `"8090:8080"`.
-3. Run `docker compose up -d --wait`.
-4. Refresh Dyntick first in the original browser tab that holds the preferences and current timer you want to keep. Use the same address, protocol and port as before so that it can read its old browser storage.
-5. Open the other browsers or devices that hold older study history to merge those records into the database.
-
-Browser storage is tied to its original address. If the address or port has already changed, reopen the old address with the new application to import that browser's data. Dyntick cannot recover browser data that has been cleared or read storage from another device remotely.
-
+See the [migration guide for Dyntick 1.x](https://github.com/IlCandeDEV/dyntick/wiki/Upgrade-from-Dyntick-1.x) for instructions on replacing your Compose file and importing your saved study data.
 
 ## Uninstall 
 
