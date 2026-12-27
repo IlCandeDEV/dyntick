@@ -115,21 +115,9 @@ DYNTICK_VERSION=4.2.0
 
 The version stays pinned until you change the setting. The release attachment pins its own version. If you started with that file, set `DYNTICK_VERSION=latest` to follow stable releases.
 
-## How to Backup the database
+## Backup and Restore
 
-From the Compose folder, stop the service before copying its data, then start it again:
-
-```sh
-docker compose stop -t 30
-docker compose cp dyntick:/data/. ./dyntick-backup
-docker compose start
-```
-
-Use a new backup folder for each backup. Keep the complete copied folder, including any SQLite `-wal` or `-shm` files that are present, and store another copy outside the server.
-
-To restore, keep Dyntick stopped while replacing its database files in the data volume. Restore a matching set of files; remove stale `-wal` and `-shm` files from the database being replaced. Preserve ownership `1000:1000` and restrictive file permissions so that the Bun user can access the restored data. Start the service only after the files and permissions are in place.
-
-
+Open **Settings → Backup & Restore** to download a backup file or restore your data from one. See the [backup and restore guide](https://github.com/IlCandeDEV/dyntick/wiki/Backup-and-Restore) for the full steps.
 
 ## Upgrade from Dyntick 1.x
 
