@@ -123,15 +123,9 @@ Open **Settings → Backup & Restore** to download a backup file or restore your
 
 See the [migration guide for Dyntick 1.x](https://github.com/IlCandeDEV/dyntick/wiki/Upgrade-from-Dyntick-1.x) for instructions on replacing your Compose file and importing your saved study data.
 
-## Uninstall 
+## Uninstall
 
-You can uninstall Dyntick at any moment with:
-
-```sh
-docker compose down
-```
-
-then delete the folder.
+See the [uninstall guide](https://github.com/IlCandeDEV/dyntick/wiki/Uninstall) for instructions on removing Dyntick with or without keeping your saved data.
 
 ## Project inspect
 
